@@ -341,8 +341,9 @@ of these three resends: see the request options below.
 
 Since 25.1.0, optional flags of `IAbapRequestOptions` change one request and
 nothing else: `noResend`, `noLog` and `stateless`
-(`@mcp-abap-adt/interfaces-adt-connection` 5.2.0), and since 25.2.0 `rawText`
-(5.3.0). A request without them behaves as before.
+(`@mcp-abap-adt/interfaces-adt-connection` 5.2.0), since 25.2.0 `rawText`
+(5.3.0), and since 25.2.2 `admitNotModified` (5.3.1). A request without them
+behaves as before.
 
 ```typescript
 await connection.makeAdtRequest({
@@ -361,6 +362,15 @@ const file = await connection.makeAdtRequest({
   url: "/sap/bc/adt/abapgit/repos/R1/files/package.json",
   timeout: 0,
   rawText: true, // the body is the text, not parsed
+});
+
+// A conditional read: a 304 is the answer, not a refusal.
+const source = await connection.makeAdtRequest({
+  method: "GET",
+  url: "/sap/bc/adt/oo/classes/zcl_x/source/main",
+  timeout: 0,
+  headers: { "If-None-Match": etag },
+  admitNotModified: true, // 304: its headers, an empty body
 });
 ```
 
@@ -431,6 +441,16 @@ const file = await connection.makeAdtRequest({
   the bytes that arrived; nothing else of it changes. Over RFC the body is
   already the UTF-8 text of `MESSAGE_BODY`, never parsed, with or without the
   flag.
+- **`admitNotModified: true`** (25.2.2) — a `304 Not Modified` is your answer,
+  with its headers and an empty body, instead of a refusal: SAP's answer to a
+  conditional read (`If-None-Match`), not a failure. It is logged as an answer,
+  not as an error. Every other status keeps the verdict it has without the
+  flag (a `401` still goes to the provider, a redirect is still followed over
+  HTTP, a `404` or `500` is still refused), and every resend stays as it is —
+  the CSRF recovery, the resend after the credential's renewal and the
+  dead-pooled-socket resend send the same request, so a `304` to one of them is
+  admitted too. Over HTTP and RFC alike. With `noResend` as well, `noResend`'s
+  admission (`2xx` and `3xx`) already holds a `304`.
 
 ### An instance on an existing session
 

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [25.2.2] - 2026-12-01
+
+One per-request option, declared by `IAbapRequestOptions` in
+`@mcp-abap-adt/interfaces-adt-connection` 5.3.1 (the floor is now `^5.3.1`),
+so that a conditional read can be answered `304`. A request without it
+behaves exactly as on 25.2.1. See
+[README — Request options](README.md#request-options-noresend-nolog-stateless).
+
+### Fixed
+
+- **`admitNotModified: true`** — a `304 Not Modified` is the caller's answer,
+  with its headers and an empty body, instead of a refusal thrown and logged
+  at error level. `makeAdtRequest` maps the option to the transport request's
+  `validateStatus` (`2xx` or `304`), so both wires honour it, HTTP and RFC.
+  Every other status keeps its verdict, and every resend stays as it is: the
+  CSRF recovery, the resend after the credential's renewal and the
+  dead-pooled-socket resend send the same request and admit the same. With
+  `noResend` as well, `noResend`'s admission (`2xx` and `3xx`) already holds a
+  `304`.
+
 ## [25.2.1] - 2026-11-23
 
 ### Changed
@@ -3229,7 +3249,8 @@ const connection = createAbapConnection(config, logger);
 - JWT token refresh now properly handles connection errors (401/403 during initial connect)
 - Permission errors (403 with "ExceptionResourceNoAccess") no longer trigger JWT refresh loops
 - Proper separation: base class handles HTTP/session, concrete classes handle auth-specific errors
-[Unreleased]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.1...HEAD
+[Unreleased]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.2...HEAD
+[25.2.2]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.1...v25.2.2
 [25.2.1]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.0...v25.2.1
 [25.2.0]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.1.0...v25.2.0
 [25.1.0]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.0.1...v25.1.0

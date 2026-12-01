@@ -856,7 +856,7 @@ check sent with `noResend: true` is not retried: the refusal is its answer.
 ### Request options: `noResend`, `noLog`, `stateless`
 
 Optional flags of `IAbapRequestOptions` (`noResend`, `noLog`, `stateless`:
-25.1.0; `rawText`: 25.2.0) change one request and nothing else; a request
+25.1.0; `rawText`: 25.2.0; `admitNotModified`: 25.2.2) change one request and nothing else; a request
 without them behaves as before. In short:
 
 - `noResend: true` — sent once: no CSRF recovery, no resend after the
@@ -883,6 +883,9 @@ without them behaves as before. In short:
   decodes the declared charset when `TextDecoder` knows it, else UTF-8, the BOM
   kept, non-fatally: an invalid byte reads as U+FFFD. `noLog` counts the bytes
   that arrived. RFC: already the text of `MESSAGE_BODY`.
+- `admitNotModified: true` — a `304 Not Modified` is the answer (its headers,
+  an empty body), logged as an answer, instead of a refusal; every other
+  status keeps its verdict and every resend stays as it is, on HTTP and RFC.
 
 The whole contract, and why `noResend` exists: [README — Request options](../README.md#request-options-noresend-nolog-stateless).
 
