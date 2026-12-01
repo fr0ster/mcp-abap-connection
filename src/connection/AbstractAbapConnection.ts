@@ -127,6 +127,14 @@ function admitsRedirects(status: number): boolean {
   return status >= 200 && status < 400;
 }
 
+/**
+ * What an `admitNotModified` request resolves on: `2xx` as always, and a
+ * `304 Not Modified` — SAP's answer to a conditional read, not a failure.
+ */
+function admitsNotModified(status: number): boolean {
+  return (status >= 200 && status < 300) || status === 304;
+}
+
 /** Whether a thrown value is a refusal this connection marked `sessionLost`. */
 export function carriesSessionLost(error: unknown): boolean {
   return (
@@ -1608,10 +1616,14 @@ abstract class AbstractAbapConnection
       ...(options.stateless ? { stateless: true } : {}),
       // `noResend`: the wire sends it once and follows no redirect, and a
       // `3xx` from SAP's own endpoint is the caller's answer; every other
-      // status keeps today's verdict.
+      // status keeps today's verdict. `admitNotModified`: a `304` is the
+      // caller's answer too — under `noResend` it already is. Every resend
+      // below reuses requestConfig, so it keeps the same admission.
       ...(options.noResend
         ? { noResend: true, validateStatus: admitsRedirects }
-        : {}),
+        : options.admitNotModified
+          ? { validateStatus: admitsNotModified }
+          : {}),
       // `noLog`: every line about this request, here and on the wire, is the
       // quiet one.
       ...(options.noLog ? { noLog: true } : {}),
