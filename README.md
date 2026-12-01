@@ -365,6 +365,7 @@ const file = await connection.makeAdtRequest({
 });
 
 // A conditional read: a 304 is the answer, not a refusal.
+const etag = "<the ETag of the answer you hold>";
 const source = await connection.makeAdtRequest({
   method: "GET",
   url: "/sap/bc/adt/oo/classes/zcl_x/source/main",
