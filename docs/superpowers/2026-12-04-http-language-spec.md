@@ -153,8 +153,7 @@ Each rule is proved load-bearing: removed, its test goes red.
 two variables of that file, `SAP_TEST_LANGUAGE` and `SAP_TEST_OTHER_LANGUAGE` (two languages the
 system has installed, two-letter); skipped with its reason in the title otherwise. A freestyle
 data preview whose answer shows the logon language (`DD02T` restricted to `DDLANGUAGE =
-@SY-LANGU`; the plan verifies the statement on the system first and, if the host variable is
-refused, uses a read whose answer carries a DDIC text in the logon language) answers in
+@SY-LANGU`, a statement freestyle data preview accepts, measured on an on-premise release) answers in
 `SAP_TEST_LANGUAGE` on a stateless request and in a stateful context; a second request inside
 that context naming `SAP_TEST_OTHER_LANGUAGE` still answers in `SAP_TEST_LANGUAGE`; the
 context is unlocked and the connection disconnected at the end.
