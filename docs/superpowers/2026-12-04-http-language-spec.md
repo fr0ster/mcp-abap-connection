@@ -21,6 +21,10 @@ On an on-premise S/4HANA system (installed languages EN, RU):
   read shows the original language first; a program title metadata `PUT` writes the inactive text
   pool and `TRDIRTI` in the logon language, discarded at activation. Source has no language. Text
   elements are read and written in the original language whatever is sent.
+- **Header against URL:** when the header and `?sap-language=` disagree, the header wins,
+  stateless and on a context's first request.
+- **ADT batch:** SAP runs every part of an envelope in the envelope's language and ignores a
+  part's own `sap-language`, header or URL.
 - **The `sap-usercontext` cookie** (two runs): when it and the `sap-language` header disagree, the
   header wins, stateless and on a context's first request. A cookie naming a language with no
   header is honoured: the cookie is a fallback. SAP answers a request that carried the header
@@ -83,9 +87,10 @@ header, in any letter case, the wire adds none and the request goes out with its
 written. That is how a create's language and a metadata write's original language (section 5)
 reach SAP. A `sap-language` in the URL query or in `params` overrides nothing: the wire adds its
 header all the same, and the URI goes out exactly as built (a URL SAP itself linked keeps its
-parameter). [Placeholder: the E19 measurement of a header and a URL parameter naming different
-languages on one request is running; which one SAP applies, and what a URI naming a language does
-with no language configured, go here.] Another language is not refused: it is a
+parameter). When the header and a URL parameter name different languages, the header wins,
+stateless and on a stateful context's first request (measured: header `RU` with `?sap-language=EN`
+ran in `RU`, and the reverse in `EN`). With no language configured and no header of the request's
+own, a URI naming a language runs in it, as SAP's own parameter, unchanged by the wire. Another language is not refused: it is a
 property of one request, not another logon. Inside a stateful context SAP keeps the context's
 first language, so a request there that names another one does not change it; the wire neither
 refuses nor works around it. The README states this.
@@ -200,7 +205,7 @@ the charset too.
 **adt-clients.** `utils/requestHeaders.ts` gains two helpers beside `updateRequestHeaders`:
 
 - `originalLanguageHeaders(headers, ifMatch, charset, original: string)`: `updateRequestHeaders`
-  plus `sap-language: original`. The **built** writers take the original language as a new required
+  plus `sap-language: original`. *Pending the owner's decision:* the **built** writers take the original language as a new required
   argument `originalLanguage: string` of their update (static: the compiler names every caller);
   the caller states it from its read of the object. Their documents are unchanged.
 - `metadataWriteHeaders(headers, ifMatch, charset, document: string)`: reads the original language
@@ -250,10 +255,34 @@ stateless: a caller that sends a metadata write stateful runs it in the context'
 documented, and the live test asserts that the supported `PUT` carries neither the session-type
 header nor `sap-contextid`.
 
-**Batch writes** (`AdtBatchConnection.ts:140-165`: inner requests serialised into one multipart
-envelope, the outer request dressed by the wire). [Placeholder: the E19 measurement of whether SAP
-honours an inner request's `sap-language` independently of the envelope's is running; its result
-and the batch rule it implies go here.]
+**Batch writes** (adt-clients `batch/AdtBatchConnection.ts`: parts queued by `makeAdtRequest`
+(:72-110), serialised into a multipart envelope `POST`ed to `/sap/bc/adt/communication/batch`
+(:140-165), the envelope dressed by the wire like any request). Measured: SAP does not honour a
+part's own `sap-language`, header or URL; every part runs in the envelope's language — the
+envelope's header, else its URL, else the user's default — so the parts of one envelope cannot
+differ. Writes follow it: a part naming `RU` in an `EN` envelope wrote the `EN` row of
+`SEOCLASSTX`, and the reverse an `RU` row. Writes in a batch work: `LOCK` in a stateful envelope, a
+metadata `PUT` with `?lockHandle=` in a stateless one, `UNLOCK` stateful (envelope `202`, parts
+`200`).
+
+So the envelope carries the language:
+
+- **A part's language** is the `sap-language` header its request carries (any letter case): a
+  create's, or a metadata write's original. `makeAdtRequest` records it on the queued part
+  (`Pending.language: string | undefined`) and removes the header from the part's own headers,
+  where SAP ignores it.
+- **Envelopes split at a language change, never reorder.** `execute()` already takes the longest
+  run of consecutive parts with the same envelope key (:142-146) and sends it, so no part moves
+  past another. The key becomes the pair (session key, language): a run ends where either changes,
+  and the next envelope starts there. A `LOCK` → metadata `PUT` → `UNLOCK` of one object is three
+  envelopes in order (they were already split by session mode); two metadata writes of objects with
+  different originals, queued one after another, become two envelopes in queue order.
+- **The envelope's header** is the run's language when it has one: the envelope request carries
+  `sap-language: <language>`, which the wire leaves as it is (a request's own header wins, 2).
+  A run of parts with no language of their own sends no header, and the wire adds the
+  destination's.
+- Nothing else changes: the 100-envelope bound, the settlement of each part from its envelope's
+  answer, the follow-up recording between envelopes.
 
 **Over RFC** the wire is unchanged and already does what B needs: a non-stateful request naming a
 `sap-language` runs on a conversation logged on in that language — the kept stateless one when its
@@ -315,7 +344,7 @@ HTTP (it is not an RFC address key); unchanged. `systemContextFor()` keeps setti
 `masterLanguage` from the same value. `credentialFromHeaders()` (`x-sap-url` connections) is
 unchanged: no destination, no connection language.
 
-The update handlers of the four built kinds (authorization field, feature toggle, function
+*Pending the owner's decision on the built writers (5):* the update handlers of the four built kinds (authorization field, feature toggle, function
 include, table settings) pass `originalLanguage` from the `adtcore:masterLanguage` of the
 object's metadata they read; where a handler reads none today, it reads it before the lock. No
 tool parameter is added.
@@ -424,6 +453,13 @@ section 5: each metadata writer sends its document's (or argument's) original, n
 context's; each source writer (structure, append structure and table source among them), the
 text-element write and the transport write send no `sap-language` of their own.
 
+**adt-clients, batch unit** (over a recording connection): a part's `sap-language` header
+(also `SAP-Language`) is removed from the part and carried by its envelope; parts queued
+`[stateless none, stateless EN, stateless EN, stateless RU, stateless none]` go as four envelopes in
+that order (none; EN with two parts; RU; none), each part answered from its own envelope; `LOCK`
+(stateful, none) → metadata `PUT` (stateless, EN) → `UNLOCK` (stateful, none) as three envelopes in
+order; an envelope of parts with no language carries no `sap-language` of its own.
+
 **server, unit.** `httpSettingsOf` / `readSettings`: an HTTP destination with `SAP_LANGUAGE` from
 each source (CLI, process env, `.env`, service key, YAML) has that `language` in its settings, by
 rank; none stated, no `language` key. An `x-sap-url` connection's settings carry no `language`,
@@ -441,5 +477,7 @@ present:
   asserting through the wire log that the metadata `PUT` carried
   `sap-language: <original_language>` and neither the session-type header nor `sap-contextid`; then
   `SEOCLASSTX` for the class read with `GetSqlQuery`: the `original_language` row holds the new
-  description and no `language` row exists — the original changed, no translation made; the class
-  is deleted at the end.
+  description and no `language` row exists — the original changed, no translation made;
+- the batch write: the same class's description written again through an ADT batch (lock,
+  metadata write, unlock as batch parts); `SEOCLASSTX` then holds the new text in the
+  `original_language` row and still no `language` row; the class is deleted at the end.
