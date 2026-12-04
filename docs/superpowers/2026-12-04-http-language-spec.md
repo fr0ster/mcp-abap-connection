@@ -205,7 +205,7 @@ the charset too.
 **adt-clients.** `utils/requestHeaders.ts` gains two helpers beside `updateRequestHeaders`:
 
 - `originalLanguageHeaders(headers, ifMatch, charset, original: string)`: `updateRequestHeaders`
-  plus `sap-language: original`. *Pending the owner's decision:* the **built** writers take the original language as a new required
+  plus `sap-language: original`. The **built** writers take the original language as a new required
   argument `originalLanguage: string` of their update (static: the compiler names every caller);
   the caller states it from its read of the object. Their documents are unchanged.
 - `metadataWriteHeaders(headers, ifMatch, charset, document: string)`: reads the original language
@@ -344,7 +344,7 @@ HTTP (it is not an RFC address key); unchanged. `systemContextFor()` keeps setti
 `masterLanguage` from the same value. `credentialFromHeaders()` (`x-sap-url` connections) is
 unchanged: no destination, no connection language.
 
-*Pending the owner's decision on the built writers (5):* the update handlers of the four built kinds (authorization field, feature toggle, function
+The update handlers of the four built kinds (authorization field, feature toggle, function
 include, table settings) pass `originalLanguage` from the `adtcore:masterLanguage` of the
 object's metadata they read; where a handler reads none today, it reads it before the lock. No
 tool parameter is added.
