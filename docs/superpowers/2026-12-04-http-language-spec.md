@@ -83,7 +83,9 @@ header, in any letter case, the wire adds none and the request goes out with its
 written. That is how a create's language and a metadata write's original language (section 5)
 reach SAP. A `sap-language` in the URL query or in `params` overrides nothing: the wire adds its
 header all the same, and the URI goes out exactly as built (a URL SAP itself linked keeps its
-parameter; the header, measured to win, decides). Another language is not refused: it is a
+parameter). [Placeholder: the E19 measurement of a header and a URL parameter naming different
+languages on one request is running; which one SAP applies, and what a URI naming a language does
+with no language configured, go here.] Another language is not refused: it is a
 property of one request, not another logon. Inside a stateful context SAP keeps the context's
 first language, so a request there that names another one does not change it; the wire neither
 refuses nor works around it. The README states this.
@@ -102,6 +104,13 @@ from a `sap-usercontext` cookie reach a request:
   caller's or a credential's cookie carries none either.
 - `resume()` seeds the jar through `ingest()`, and `sessionCookies()` reads the jar, so neither a
   handed session nor one handed out carries it.
+
+How a cookie is read, the same way `refuseAnotherClient()` reads the client in it
+(`HttpTransport.ts:1062-1083`): the cookie name trimmed and compared without case; its value split
+on `&` into pairs, each pair's name the text before its first `=`, read through `URLSearchParams`
+(so an encoded `sap%2Dlanguage` is the same name), trimmed and compared without case; the value
+after the first `=` is kept whole, `=` included. Every `sap-language` pair is removed, repeated ones
+too; the other pairs are kept verbatim, in order; a `sap-usercontext` left with no pair is dropped.
 
 A request's language is therefore its own header, else the destination's header, else the user's
 default — never a leftover cookie.
@@ -149,43 +158,75 @@ it. A test proves it (section 9).
 |---|---|
 | Every read, `LOCK`, `UNLOCK`, activation, check, delete, search | the destination's (the wire's) |
 | A create | the create's own language, which becomes the original (as today) |
-| A metadata write: a `PUT` of the object's XML document (it carries `adtcore:description`) | the object's original language, `adtcore:masterLanguage` of that document |
-| A source write (`text/plain` body) | the destination's: source has no language |
+| A metadata write: a `PUT` of the object's metadata document (it carries `adtcore:description`) | the object's original language |
+| A source write | the destination's: source has no language |
 | A text-element write | the destination's: SAP reads and writes the original language anyway |
-| The transport request's `PUT` (`core/transport/update.ts:47`) | the destination's (below) |
+| The transport request's `PUT` | the destination's (below) |
 
-**Where the original language comes from.** From the document being written. A metadata write is
-"write the document the caller built": the caller reads it (`readMetadata`, with its ETag),
-changes it and passes it; SAP's document carries `adtcore:masterLanguage` on its root (measured
-for programs and classes: `EN` beside an `EN` description). No extra read is sent, and no system
-context is needed for it, so the propagation is:
+**The contract of a metadata write.** The original language comes from the object's metadata as
+SAP returns it: the document a metadata read answers carries it as `adtcore:masterLanguage` on its
+root. A caller that edits that document preserves the attribute. Changing an object's original
+language is not an operation of a metadata update. The client does not verify the attribute
+against SAP: it sends no extra read, and it takes the language the document states.
 
-```text
-caller's document (read from SAP)
-  → the object's update member (AdtClass, AdtProgram, AdtDomain, …)
-  → the standalone write function (writeObjectDocument, updateDomain, updateDataElement,
-    updatePackage, updateMessageClass, the message-class message PUT, …)
-  → metadataWriteHeaders(headers, ifMatch, charset, document)
-  → `sap-language: <original>` on that PUT
-```
+**Every writer, classified by the resource and the document it writes** (adt-clients
+`packages/adt-clients/src/core/`, each a call of `updateRequestHeaders` today):
 
-**adt-clients.** `utils/requestHeaders.ts` gains `metadataWriteHeaders(headers, ifMatch, charset,
-document: string)`: `updateRequestHeaders(headers, ifMatch, charset)` plus `sap-language` read from
-the document. The document is a string from outside the type system, so the read is a runtime
-check: the root element is parsed with the package's XML parser (`fast-xml-parser`), its
-`adtcore:masterLanguage` must be present once, non-empty, without control characters; otherwise
-the write is refused before anything is sent, in fixed words naming `adtcore:masterLanguage`
-(writing it in another language would make a hidden translation). Each of the 38 functions that
-call `updateRequestHeaders` today is classified by its body: an XML document → it calls
-`metadataWriteHeaders` (`writeObjectDocument` for its 15 object kinds, and the per-kind document
-writers: domain, data element, table type, package, message class and its message, function
-group, function include, enhancement, scalar-function implementation, authorization field,
-feature toggle, table settings, structure, append structure); `text/plain` → it keeps
-`updateRequestHeaders` (program, include, interface, class and its includes, function module,
-function group and function include source, DDL and the other source-based kinds). The plan lists
-each with its `Content-Type`, and checks against each kind's read fixture that its document carries
-the attribute; a kind whose document carries none is named in the spec's follow-up, not guessed.
-Text elements (`textElements/requests.ts:97-102`) keep `updateRequestHeaders`.
+| Writer (file:line) | Resource | Body | Class |
+|---|---|---|---|
+| `shared/documentWrite.ts:37` `writeObjectDocument` | the object's URI, for 15 kinds: program, include, interface, class, function module, transformation, metadata extension, access control, DDL source, scalar function, service binding, service definition, table, behavior definition, structure (`Adt<Kind>.ts` `updateMetadata`) | the caller's document | metadata, read document |
+| `domain/update.ts:49` | domain | the caller's document | metadata, read document |
+| `dataElement/update.ts:43` | data element | the caller's document | metadata, read document |
+| `tabletype/update.ts:47` | table type | the caller's document | metadata, read document |
+| `package/update.ts:46` | package | the caller's document | metadata, read document |
+| `messageClass/update.ts:46` | message class | the caller's document | metadata, read document |
+| `messageClass/AdtMessageClassMessage.ts:412` | message class | the read message class rebuilt with one message changed (`buildMessageClassXml`, which writes the read `adtcore:masterLanguage`, `messageClass/xml.ts:121`) | metadata, read document |
+| `functionGroup/update.ts:45` | function group | the caller's document | metadata, read document |
+| `enhancement/update.ts:169` `updateEnhancementMetadata` | enhancement | the caller's document | metadata, read document |
+| `scalarFunctionImplementation/updateMetadata.ts:24` | scalar-function implementation | the caller's document (in `source_code`) | metadata, read document |
+| `authorizationField/update.ts:52` | authorization field | built from params (`buildAuthorizationFieldXml`) | metadata, built |
+| `featureToggle/update.ts:33` | feature toggle | built from params (`buildFeatureToggleXml`) | metadata, built |
+| `functionInclude/update.ts:55` | function include | built from params (`buildFunctionIncludeXml`) | metadata, built |
+| `tableSettings/update.ts:47` | table technical settings (description of the table) | built from params (`tableSettingsDocument`) | metadata, built |
+| `accessControl/update.ts:33`, `behaviorDefinition/update.ts:73`, `ddl/update.ts:39`, `metadataExtension/update.ts:59`, `scalarFunction/update.ts:29`, `scalarFunctionImplementation/update.ts:32`, `serviceDefinition/update.ts:37`, `transformation/update.ts:33`, `typeGroup/update.ts:29`, `featureToggle/updateSource.ts:27`, `functionGroup/update.ts:72`, `functionInclude/updateSource.ts:43`, `functionModule/update.ts:39`, `include/update.ts:28`, `interface/update.ts:39`, `program/update.ts:35`, `enhancement/update.ts:88` | `…/source/main` | source text | source |
+| `class/update.ts:45`, `class/includes.ts:148`, `class/testclasses.ts:39`, `behaviorImplementation/update.ts:40` | the class source or a class include | source text | source |
+| `structure/update.ts:34`, `appendStructure/update.ts:31`, `table/update.ts:37` | `…/source/main` | DDIC source (`ddlCode`, `source_code`, `ddl_code`) | source |
+| `textElements/requests.ts:102` | text elements | the text pool part | text elements |
+| `transport/update.ts:47` | transport request | the caller's document | transport |
+
+The charset policy (`'dropped'`) and the media type decide nothing here: DDIC source writes drop
+the charset too.
+
+**adt-clients.** `utils/requestHeaders.ts` gains two helpers beside `updateRequestHeaders`:
+
+- `originalLanguageHeaders(headers, ifMatch, charset, original: string)`: `updateRequestHeaders`
+  plus `sap-language: original`. The **built** writers take the original language as a new required
+  argument `originalLanguage: string` of their update (static: the compiler names every caller);
+  the caller states it from its read of the object. Their documents are unchanged.
+- `metadataWriteHeaders(headers, ifMatch, charset, document: string)`: reads the original language
+  from the document and calls `originalLanguageHeaders`. Used by every **read-document** writer.
+
+Reading it is a runtime check, since the document is a string from outside the type system, and is
+specified apart from the transport option's contract (2):
+
+1. `XMLValidator.validate` of `fast-xml-parser` (the package's parser) first, so a malformed
+   document, more than one root, or a repeated attribute (which a parser would collapse) is refused
+   before anything is read;
+2. then the root element's attributes: `adtcore:masterLanguage` with the prefix `adtcore` declared
+   on the root as `http://www.sap.com/adt/core` — the form SAP writes; another prefix is not
+   resolved and counts as absent;
+3. its value must be exactly two ASCII letters, sent as given: the form SAP returns and HTTP
+   honours. Absent, empty, whitespace, one letter (measured not to switch) or anything else → the
+   write is refused before anything is sent, in fixed words naming `adtcore:masterLanguage`. The
+   destination's language is never substituted.
+
+The built writers' `originalLanguage` passes the same value rule (step 3).
+
+**A kind whose read document carries no `adtcore:masterLanguage`** has no metadata write through
+this path: every write of it is refused, as above, and its README section says so. Measured to
+carry it: program and class (on-premise). The plan reads the metadata of every other read-document
+kind of the table on an on-premise system and on ABAP Cloud and records the result in the
+adt-clients docs before the release; a kind that lacks it is listed there as not writable.
 
 **The transport request's `PUT`** writes its description (`E07T`), which has no original language
 and no translation: a transport is not a repository object. It keeps `updateRequestHeaders`, so
@@ -198,12 +239,21 @@ the destination's language goes on it, explicitly.
 servers build from `x-sap-url` headers there is no destination language: reads run in the user's
 language, creates in `x-sap-language`, changes in the original.
 
-**A write under a lock.** The `LOCK` opens the stateful context in the destination's language (or
-the user's). The metadata `PUT` is not in that context: adt-clients sends only `LOCK` and `UNLOCK`
-stateful (connection `AbstractAbapConnection.ts:1529-1532,1615`), and a non-stateful request goes
-without `sap-contextid` (`HttpTransport.ts:253,1007`), as a request of its own with the lock
-handle in its URL. So SAP runs it in the original language its header names (measured: a
-stateless metadata `PUT` with a lock taken in another language answers `200`).
+**A write under a lock.** The guarantee assumes the supported workflow, in which a metadata write
+is sent stateless. The `LOCK` opens the stateful context in the destination's language (or the
+user's); adt-clients sends only `LOCK` and `UNLOCK` stateful (connection
+`AbstractAbapConnection.ts:1529-1532,1615`), and a non-stateful request goes without
+`sap-contextid` (`HttpTransport.ts:253,1007`), as a request of its own with the lock handle in its
+URL. So SAP runs it in the original language its header names (measured: a stateless metadata
+`PUT` with a lock taken in another language answers `200`). The helpers do not force a request
+stateless: a caller that sends a metadata write stateful runs it in the context's language, as
+documented, and the live test asserts that the supported `PUT` carries neither the session-type
+header nor `sap-contextid`.
+
+**Batch writes** (`AdtBatchConnection.ts:140-165`: inner requests serialised into one multipart
+envelope, the outer request dressed by the wire). [Placeholder: the E19 measurement of whether SAP
+honours an inner request's `sap-language` independently of the envelope's is running; its result
+and the batch rule it implies go here.]
 
 **Over RFC** the wire is unchanged and already does what B needs: a non-stateful request naming a
 `sap-language` runs on a conversation logged on in that language — the kept stateless one when its
@@ -212,7 +262,12 @@ a stateful request naming another language is refused (`:653-663`), and the `LOC
 none. So a metadata write over RFC runs with `sy-langu` = the original, like over HTTP. Whether
 SAP accepts the lock handle from that other conversation is proved by the RFC live case (9).
 
-**Docs.** adt-clients README and CHANGELOG (the rule table). mcp-abap-adt: the `x-sap-language`
+**Docs.** adt-clients README (the rule table, the metadata-write contract, the kinds not writable)
+and `docs/usage/MIGRATION-50.0.md`: a metadata write now sends the document's original language
+and refuses a document without a valid `adtcore:masterLanguage` before sending; a document read
+from SAP already carries it, so a consumer that edits what it read changes nothing; a consumer that
+builds its own XML adds `adtcore:masterLanguage="<original>"` (with `xmlns:adtcore` on the root);
+the four built writers take `originalLanguage`. CHANGELOG. mcp-abap-adt: the `x-sap-language`
 lines (`server-runtime/src/http/launcher.ts:81`, `server-runtime/src/sse/launcher.ts:84`) and the
 user guide say "the original language of created objects; changes go in each object's original
 language".
@@ -260,6 +315,11 @@ HTTP (it is not an RFC address key); unchanged. `systemContextFor()` keeps setti
 `masterLanguage` from the same value. `credentialFromHeaders()` (`x-sap-url` connections) is
 unchanged: no destination, no connection language.
 
+The update handlers of the four built kinds (authorization field, feature toggle, function
+include, table settings) pass `originalLanguage` from the `adtcore:masterLanguage` of the
+object's metadata they read; where a handler reads none today, it reads it before the lock. No
+tool parameter is added.
+
 The startup summary shows `Language` for an HTTP destination that states one, as it does for RFC
 (`displayAddressOf`).
 
@@ -280,13 +340,17 @@ original language, where it was written in the logon language before.
 
 Versions as of today, subject to releases in between:
 
-1. `@mcp-abap-adt/interfaces-auth-sap` 4.1.0.
-2. `@mcp-abap-adt/connection` 25.3.0, depending on `interfaces-auth-sap` `^4.1.0`; and
-   `@mcp-abap-adt/adt-clients` 49.2.0 (metadata writes in the original language). Neither depends
-   on the other's change.
+1. `@mcp-abap-adt/interfaces-auth-sap` 4.1.0 (minor: an added optional field).
+2. `@mcp-abap-adt/connection` 25.3.0 (minor: an added option; the cookie change is a fix),
+   depending on `interfaces-auth-sap` `^4.1.0`; and `@mcp-abap-adt/adt-clients` 50.0.0 (major: a
+   metadata write refuses a document it accepted before, and four update members take a new
+   required argument; migration note in 5). Neither depends on the other's change.
 3. `@mcp-abap-adt/lib` and `@mcp-abap-adt/server-runtime` 26.5.0, then the server packages, in the
-   repository's dependency order, depending on `connection` `^25.3.0`, `adt-clients` `^49.2.0` and
-   `interfaces-auth-sap` `^4.1.0`.
+   repository's dependency order, depending on `connection` `^25.3.0`, `adt-clients` `^50.0.0` and
+   `interfaces-auth-sap` `^4.1.0`. A minor: no tool's schema changes, no option is removed, and
+   the lib re-exports no adt-clients type (no `export … from '@mcp-abap-adt/adt-clients'` in its
+   `src`), so adt-clients' major does not reach its public API; its behaviour changes are additions
+   stated in its CHANGELOG (section 7).
 
 No change in `auth-broker` (it does not carry the HTTP config), `auth-stores` (it already reads
 `language` into the means) or `interfaces-adt`. Gates, per release: every dependency range resolves
@@ -319,7 +383,9 @@ clean install from the registry outside the repository proves it installs.
   `sap-usercontext=sap-language=RU&sap-client=100`, the next request's `Cookie` holds no
   `sap-language` (with a client: `sap-usercontext=sap-client=100`; without: `sap-client=100`
   kept); a caller's `Cookie` with `sap-usercontext=sap-language=DE` goes out without it; a resumed
-  session's cookies and `sessionCookies()` hold none;
+  session's cookies and `sessionCookies()` hold none; `SAP-Usercontext`, `SAP-Language=RU`,
+  `sap%2Dlanguage=RU`, two `sap-language` pairs, a pair whose value holds `=`, and a cookie that
+  held only `sap-language` (dropped);
 - the client, with `client: '100'`: the `sap-client` header and the `sap-usercontext=sap-client=100`
   cookie on each request kind of the first item; a caller's `SAP-Client: 100` goes out once, as
   `sap-client`; a request naming client `200` is still refused with a language configured. Some
@@ -345,13 +411,18 @@ freestyle data preview of `DD02T` restricted to `DDLANGUAGE = @SY-LANGU`, also s
   answers in `SAP_TEST_LANGUAGE`; then `UNLOCK`, delete, disconnect;
 - the leftover cookie: on a connection given no client and no language, a request with the header
   `SAP_TEST_OTHER_LANGUAGE`, then the read with no header, which answers in the user's default
-  language (the env file states it as `SAP_TEST_USER_LANGUAGE`).
+  language (the env file states it as `SAP_TEST_USER_LANGUAGE`; the case is skipped, saying so,
+  unless it differs from `SAP_TEST_OTHER_LANGUAGE`).
 
 **adt-clients, unit.** `metadataWriteHeaders`: `sap-language` is the document's
-`adtcore:masterLanguage`; a document without it, with two, or with an empty one is refused before
-sending; `If-Match` and the charset handling are unchanged beside it. One table test over every
-metadata writer (its `sap-language` is its document's original, not the system context's) and every
-source writer, the text-element write and the transport write (no `sap-language` of their own).
+`adtcore:masterLanguage`; refused before sending, with nothing sent: no attribute, an empty one,
+`' EN'`, `'E'`, `'ENG'`, a repeated attribute (`adtcore:masterLanguage="EN"
+adtcore:masterLanguage="RU"`), the attribute under another prefix, a malformed document, two roots;
+`If-Match` and the charset handling unchanged beside it. `originalLanguageHeaders` and the four
+built writers: the argument's value rule. One table test over every row of the writer table in
+section 5: each metadata writer sends its document's (or argument's) original, not the system
+context's; each source writer (structure, append structure and table source among them), the
+text-element write and the transport write send no `sap-language` of their own.
 
 **server, unit.** `httpSettingsOf` / `readSettings`: an HTTP destination with `SAP_LANGUAGE` from
 each source (CLI, process env, `.env`, service key, YAML) has that `language` in its settings, by
@@ -366,7 +437,9 @@ present:
 - the read: `GetSqlQuery` with the statement above answers in `language`, and its `@SY-MANDT` is
   the destination's client;
 - the write: a disposable class created with `master_language` = `original_language`, under a
-  destination stating `language`; its description updated (lock, metadata write, unlock); then
+  destination stating `language`; its description updated (lock, metadata write, unlock), the test
+  asserting through the wire log that the metadata `PUT` carried
+  `sap-language: <original_language>` and neither the session-type header nor `sap-contextid`; then
   `SEOCLASSTX` for the class read with `GetSqlQuery`: the `original_language` row holds the new
   description and no `language` row exists — the original changed, no translation made; the class
   is deleted at the end.
