@@ -18,6 +18,16 @@ SAP applies `sap-language` per request on a stateless request, and keeps the lan
 first request of a stateful context for the whole context. So a language sent once at logon does
 not hold. It has to go on every request.
 
+A write is different. ADT never asks about an object's original language: every ADT lock
+suppresses SAP's language check, and ADT has no parameter for the language of a write — only the
+logon language. A short text written through ADT lands in the logon language: a class
+description in `SEOCLASSTX` in that language, while a read shows the original language first; a
+program title in the inactive text pool and `TRDIRTI`, discarded at activation. Source has no
+language, and text elements are read and written in the original language whatever is sent.
+Written in a language other than the original, a text becomes a hidden or lost translation. So a
+write of a language-dependent text goes in the object's original language, as SE38 and SE24 edit
+by default.
+
 ## What changes
 
 - **The HTTP configuration may carry a language.** The HTTP connection settings accept the
@@ -28,6 +38,11 @@ not hold. It has to go on every request.
   `Accept-Language` is sent.
 - **The server passes the destination's language** to the connection on HTTP as it already does
   on RFC, from every source a destination's language comes from.
+- **A write of a language-dependent text goes in the object's original language.** A change of an
+  object's metadata that carries a short text (a title, a description) names the object's
+  original language for that request, on both wires. A create names its own language, which
+  becomes the original, as today. Every other request, reads and source writes included, carries
+  the destination's language.
 
 ## Holds throughout
 
@@ -37,17 +52,22 @@ not hold. It has to go on every request.
   of the stated value beyond what SAP accepts in `sap-language`.
 - **One rule for every handler.** The language is a property of the connection, not of a tool or
   a call. No handler sets it.
-- **A per-request language stays possible where it exists today.** An object create that names
-  its own language keeps sending it for that request. Inside a stateful context it cannot change
-  the context's language, as SAP fixes it at the context's first request. This is stated, not
-  worked around.
-- **RFC is unchanged.** The RFC logon already carries the language.
+- **A per-request language only where the object decides it.** An object create names its own
+  language; a write of a language-dependent text names the object's original language. Each
+  applies to its own request only. Inside a stateful context it cannot change the context's
+  language, as SAP fixes it at the context's first request. This is stated, not worked around.
+- **A translation is not made through ADT.** No write puts a text into a language other than the
+  object's original.
+- **The RFC wire is unchanged.** Its logon carries the destination's language, and it already runs
+  a request that names another language on a conversation logged on in that language. A text
+  write naming the object's original language therefore runs in it over RFC as over HTTP.
 - **The `sap-usercontext` cookie is not used to carry the language.**
 
 ## Scope
 
 - `@mcp-abap-adt/interfaces-auth-sap`: the HTTP configuration type admits a language.
 - `@mcp-abap-adt/connection`: the HTTP transport sends the header.
+- `@mcp-abap-adt/adt-clients`: a metadata write names the object's original language.
 - `@mcp-abap-adt` server packages: the destination's language reaches the HTTP connection.
 - The auth-broker or other packages only where they carry the HTTP configuration.
 - Docs of each package that describe the language.
