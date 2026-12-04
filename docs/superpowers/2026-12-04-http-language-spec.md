@@ -379,9 +379,9 @@ settings: it has no authorization-field or feature-toggle handler, and its funct
 handler writes the source (`update`), which takes no original language. The table-settings path:
 
 - `handleUpdateTableSettings.ts` reads the settings under the lock, right before the write
-  (`patchOnPrem` / `patchCloud`, :315-390), into a typed reading (adt-strategies
-  `results/tableSettings.ts`), and `patchStep` (:279-310) keeps `description`, `settings` and
-  `etag` (`Patched`, :272-276). The reading gains `originalLanguage?: string`, read from the
+  (`patchOnPrem` / `patchCloud`, :315-401), into a typed reading (adt-strategies
+  `results/tableSettings.ts`), and `patchStep` (:286-313) keeps `description`, `settings` and
+  `etag` (`Patched`, :275-279). The reading gains `originalLanguage?: string`, read from the
   root's `adtcore:masterLanguage` with the value rule of step 4 (absent when the document carries
   none); `Patched` gains `originalLanguage: string`; `patchStep` takes it beside the ETag and
   passes it to `updateMetadata` as the option.
