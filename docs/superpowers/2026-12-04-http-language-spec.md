@@ -305,12 +305,13 @@ So the envelope carries the language:
   `sap-language: <language>`, which the wire leaves as it is (a request's own header wins, 2).
   A run of parts with no language of their own sends no header, and the wire adds the
   destination's.
-- Nothing else changes: the settlement of each part from its envelope's answer, the follow-up
-  recording between envelopes, and the bound of 100 envelopes per `execute()`. Splitting by
-  language can reach that bound where splitting by mode did not (101 consecutive writes
-  alternating between two originals are 101 envelopes); the 101st envelope is not sent, the error
-  says so, and the first 100 have been applied. The README and the migration note say it: a batch
-  that mixes originals is split, and a caller keeps such batches under 100 language runs.
+- **No bound on the number of envelopes.** The bound of 100 envelopes per `execute()`
+  (`AdtBatchConnection.ts:140-141`) is removed: splitting by language could reach it where
+  splitting by mode did not, and a batch stopped by it would be left half applied. The loop is
+  finite because every envelope takes at least one part off the queue; that is what `execute()`
+  checks instead — an envelope that would take no part is refused as a programming error, before
+  anything is sent, not as a limit. Nothing else changes: the settlement of each part from its
+  envelope's answer and the follow-up recording between envelopes.
 
 **Over RFC** the wire is unchanged and already does what B needs: a non-stateful request naming a
 `sap-language` runs on a conversation logged on in that language — the kept stateless one when its
@@ -325,7 +326,8 @@ and refuses a document without a valid `adtcore:masterLanguage` before sending; 
 from SAP already carries it, so a consumer that edits what it read changes nothing; a consumer that
 builds its own XML adds `adtcore:masterLanguage="<original>"` (with `xmlns:adtcore` on the root);
 the four built writers' `updateMetadata` require the option `originalLanguage`; a batch is split
-at each change of language, so a batch that mixes originals uses more envelopes of its 100.
+at each change of language into as many envelopes as it needs — the former bound of 100 envelopes
+per `execute()` is gone.
 CHANGELOG. mcp-abap-adt: the `x-sap-language`
 lines (`server-runtime/src/http/launcher.ts:81`, `server-runtime/src/sse/launcher.ts:84`) and the
 user guide say "the original language of created objects; changes go in each object's original
@@ -520,9 +522,10 @@ it; `IAdtTableSettingsUpdatable<R, V>` (the default) does not require it,
 `[stateless none, stateless EN, stateless EN, stateless RU, stateless none]` go as four envelopes in
 that order (none; EN with two parts; RU; none), each part answered from its own envelope; `LOCK`
 (stateful, none) → metadata `PUT` (stateless, EN) → `UNLOCK` (stateful, none) as three envelopes in
-order; an envelope of parts with no language carries no `sap-language` of its own; 101 queued
-writes alternating between two originals send 100 envelopes, reject the parts of the 101st
-unsent with the bound's error, and resolve the first 100's parts from their answers.
+order; an envelope of parts with no language carries no `sap-language` of its own; 150 queued
+writes alternating between two originals send 150 envelopes in queue order, every part resolved
+from its own envelope's answer; an envelope that would take no part (a broken key function,
+forced in the test) is refused before anything is sent.
 
 **server, unit — table settings.** On both variants and through `patchTableSettingsUnderLock`: the
 `PUT` carries `sap-language` = the settings reading's `originalLanguage`; with none in the reading,
