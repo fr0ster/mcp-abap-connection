@@ -441,7 +441,7 @@ Versions as of today, subject to releases in between:
    new option; migration note in 5) with `@mcp-abap-adt/adt-strategies` 0.31.0 (the table-settings
    reading's `originalLanguage`), both on `interfaces-adt` `^34.4.0`. Neither depends on
    connection's change.
-3. `@mcp-abap-adt/lib` and `@mcp-abap-adt/server-runtime` 26.5.0, then the server packages, in the
+3. `@mcp-abap-adt/lib` and `@mcp-abap-adt/server-runtime` 26.6.0, then the server packages, in the
    repository's dependency order, depending on `connection` `^25.3.0`, `adt-clients` `^50.0.0`,
    `adt-strategies` `^0.31.0`, `interfaces-adt` `^34.4.0` and `interfaces-auth-sap` `^4.1.0`. A minor: no tool's schema changes, no option is removed, and
    the lib re-exports no adt-clients type (no `export … from '@mcp-abap-adt/adt-clients'` in its
