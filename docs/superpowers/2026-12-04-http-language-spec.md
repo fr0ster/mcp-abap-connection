@@ -221,7 +221,12 @@ specified apart from the transport option's contract (2):
    (it trims attribute values by default: `" EN "` would read `EN`) and
    `parseAttributeValue: false` (no coercion). Of the top-level nodes, the XML declaration,
    processing instructions, comments and whitespace-only text are skipped; exactly one element
-   must remain — none or two (`'<a/><b/>'`) is refused, as is any other text there;
+   must remain — none or two (`'<a/><b/>'`) is refused, as is any other text there. The parser
+   drops text after the root (`'<a/>text'` parses as `a` alone), so step 2 also scans the raw
+   string in plain code: past the root element's end (found by tracking the root's name, its
+   nested elements, quoted attribute values, comments, CDATA sections and processing
+   instructions) only whitespace, comments and processing instructions may follow; anything else
+   is refused;
 3. on that root: `adtcore:masterLanguage`, with the prefix `adtcore` declared on the root as
    `http://www.sap.com/adt/core` — the form SAP writes; another prefix is not resolved and counts
    as absent;
@@ -307,10 +312,12 @@ So the envelope carries the language:
   destination's.
 - **No bound on the number of envelopes.** The bound of 100 envelopes per `execute()`
   (`AdtBatchConnection.ts:140-141`) is removed: splitting by language could reach it where
-  splitting by mode did not, and a batch stopped by it would be left half applied. The loop is
-  finite because every envelope takes at least one part off the queue; that is what `execute()`
-  checks instead — an envelope that would take no part is refused as a programming error, before
-  anything is sent, not as a limit. Nothing else changes: the settlement of each part from its
+  splitting by mode did not, and a batch stopped by it would be left half applied. The invariant
+  instead: every envelope consumes at least one pending part; execution ends when the queue and
+  the follow-up work its parts record are exhausted, so it ends when the callers' follow-up work is
+  finite (a continuation that keeps enqueueing keeps the batch running, as it is the caller's). An
+  envelope that would take no part is refused as a programming error, before anything is sent. There
+  is no envelope-count limit. Nothing else changes: the settlement of each part from its
   envelope's answer and the follow-up recording between envelopes.
 
 **Over RFC** the wire is unchanged and already does what B needs: a non-stateful request naming a
@@ -389,7 +396,12 @@ handler writes the source (`update`), which takes no original language. The tabl
   passes it to `updateMetadata` as the option.
 - If the settings document carries none (the plan measures it on both platforms), the handler
   reads the table's own metadata (`getTable().readMetadata`, whose `adtcore:masterLanguage` is the
-  original of the description the settings carry, the table's) before the lock, and passes that.
+  original of the description the settings carry, the table's) and passes that. When: the
+  lock-owning paths (`patchOnPrem`, `patchCloud`) read the settings after taking the lock, so the
+  fallback read happens there too — under the lock, as a stateless read, before the `PUT`; the
+  already-locked path (`patchTableSettingsUnderLock`, which receives a held handle) does the same.
+  The read is stateless, so it does not touch the stateful context or its language, and the
+  destination's language is never substituted.
 - Neither gives a valid value → `patchStep` refuses, step `patch`, in fixed words ("the object's
   original language could not be read; nothing was written"), before any `PUT`.
 - The same code serves both variants (`onprem`, `cloud`) and the already-locked path
@@ -529,7 +541,8 @@ forced in the test) is refused before anything is sent.
 
 **server, unit — table settings.** On both variants and through `patchTableSettingsUnderLock`: the
 `PUT` carries `sap-language` = the settings reading's `originalLanguage`; with none in the reading,
-the table's metadata is read before the lock and its language used; with neither, the step `patch`
+the table's metadata is read (stateless, under the lock, before the `PUT`) and its language used —
+asserted on the lock-owning and the already-locked path alike; with neither, the step `patch`
 refuses and no `PUT` is sent. (adt-strategies, unit: the reading's `originalLanguage` from a
 document with, without and with an invalid attribute.)
 
