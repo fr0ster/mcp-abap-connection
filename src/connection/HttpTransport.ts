@@ -224,6 +224,39 @@ function quietIngest(context: {
   return context.noLog ? { noLog: true } : undefined;
 }
 
+/** The address is the wire's: no base URL of the client's is put before it. */
+const ABSOLUTE = { baseURL: '', allowAbsoluteUrls: true } as const;
+
+const NOT_THIS_SYSTEM =
+  'The address of the request is not on the system this connection is for; the request was not sent.';
+
+const REDIRECTED_ELSEWHERE =
+  'The system answered with a redirect that leaves its own address; the redirect was not followed.';
+
+/** The port a URL is served on: the one it states, else its scheme's. */
+function portOf(url: URL): string {
+  return url.port || (url.protocol === 'https:' ? '443' : '80');
+}
+
+/**
+ * A redirect is followed to the same host name or a subdomain of it, with the
+ * port setting unchanged, and never from `https:` down to `http:`.
+ *
+ * `from` is where the hop starts: the request's own address, then each address
+ * followed to. The port setting is unchanged when both leave it to the scheme
+ * (80 to 443), or both are served on the same port. A subdomain ends in the whole host name after a dot;
+ * no host name ends in an IP address, so an address has none.
+ */
+function followsTo(from: URL, next: URL): boolean {
+  return (
+    (next.hostname === from.hostname ||
+      next.hostname.endsWith(`.${from.hostname}`)) &&
+    (next.port === from.port || portOf(next) === portOf(from)) &&
+    (next.protocol === from.protocol ||
+      (from.protocol === 'http:' && next.protocol === 'https:'))
+  );
+}
+
 /** The platform's logoff, which answers `200` while expiring the session cookie. */
 const ICF_LOGOFF_PATH = '/sap/public/bc/icf/logoff';
 
@@ -1106,10 +1139,42 @@ export class HttpTransport implements IAdtTransport {
     return undefined;
   }
 
-  /** A path becomes an address; anything already absolute is left alone. */
+  /**
+   * A path is put on the base URL; an absolute address is left as it is
+   * written. Which ones a request may go to is `admitAddress()`'s.
+   */
   private address(url: string): string {
     if (!url.startsWith('/')) return url;
     return `${this.base()}${url}`;
+  }
+
+  /**
+   * Whether an address is on the system this wire is for: the scheme, host and
+   * port of the `baseUrl` it was built with. Read by the URL parser the client
+   * itself uses, so what is compared is where the request would go; an address
+   * that does not parse is on no system.
+   */
+  private onThisSystem(url: string): boolean {
+    try {
+      const own = new URL(this.options.baseUrl);
+      const named = new URL(this.address(url));
+      return named.protocol === own.protocol && named.host === own.host;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * A request goes only to the system the connection is for: a path, or that
+   * system's own origin written out. An address on another origin is refused.
+   *
+   * The one address elsewhere this wire sends to is not a request's: the
+   * logoff resource the cloud session document links to, which the wire read
+   * from the system's own answer and sends only its logoff to
+   * (`sendDetached()`).
+   */
+  admitAddress(url: string): void {
+    if (!this.onThisSystem(url)) throw new Error(NOT_THIS_SYSTEM);
   }
 
   /**
@@ -1303,13 +1368,19 @@ export class HttpTransport implements IAdtTransport {
    * `params` are serialised here, once, by axios — the dispatch sends that URL
    * and no `params`, so nothing the caller handed over is read a second time
    * (a getter that answers differently on its second read changes nothing).
+   *
+   * The address is checked here, before the request is dressed, and what was
+   * checked — parsed and absolute — is what is sent. Every request but the
+   * logoff passes through.
    */
   private fix(request: IAdtTransportRequest): IAdtTransportRequest {
     const { headers, params, url, ...rest } = request;
+    this.admitAddress(url);
     const fixed: IAdtTransportRequest = {
       ...rest,
       url: axios.getUri({
-        url: url ?? '',
+        ...ABSOLUTE,
+        url: new URL(this.address(url)).href,
         ...(params !== undefined ? { params } : {}),
       }),
     };
@@ -1343,7 +1414,10 @@ export class HttpTransport implements IAdtTransport {
     /** Called once the request's bytes are on the socket. */
     written?: () => void,
   ): Promise<IAdtTransportResponse> {
-    return this.dispatch(request, { ...request.headers }, written);
+    // No redirect followed, whether or not the write is watched.
+    return this.dispatch(request, { ...request.headers }, written, {
+      maxRedirects: 0,
+    });
   }
 
   /**
@@ -1401,8 +1475,9 @@ export class HttpTransport implements IAdtTransport {
       return await pooledAttempts.run(attempt, () =>
         this.client()({
           ...config,
-          beforeRedirect: () => {
+          beforeRedirect: (...hop) => {
             attempt.redirected = true;
+            config.beforeRedirect?.(...hop);
           },
         }),
       );
@@ -1434,10 +1509,26 @@ export class HttpTransport implements IAdtTransport {
     request: IAdtTransportRequest,
     headers: Record<string, string>,
     written?: () => void,
-    /** `maxRedirects: 0` for the adoption probe alone; see `resume()`. */
+    /** `maxRedirects: 0` for the adoption probe and the logoff. */
     redirects?: { maxRedirects: number },
   ): Promise<IAdtTransportResponse> {
+    let elsewhere: Error | undefined;
+    let at: URL | undefined;
     const config: AxiosRequestConfig = {
+      ...ABSOLUTE,
+      // Asked on every hop of a redirect: see `followsTo()`.
+      beforeRedirect: (hop) => {
+        const href: unknown = hop.href;
+        if (typeof href === 'string') {
+          const next = new URL(href);
+          if (followsTo(at ?? new URL(this.address(request.url)), next)) {
+            at = next;
+            return;
+          }
+        }
+        elsewhere = new Error(REDIRECTED_ELSEWHERE);
+        throw elsewhere;
+      },
       ...(redirects ?? {}),
       // `noResend`: following a redirect would send the request again.
       ...(request.noResend ? { maxRedirects: 0 } : {}),
@@ -1499,6 +1590,7 @@ export class HttpTransport implements IAdtTransport {
               request.noLog === true,
             );
     } catch (error) {
+      if (elsewhere !== undefined) throw elsewhere;
       // Never as the client threw it: axios's error holds this request's
       // config — its credential headers among it — and words naming the host.
       // SAP's answer and the code go up; nothing else of it does.

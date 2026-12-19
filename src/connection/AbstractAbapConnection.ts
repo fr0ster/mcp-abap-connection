@@ -1484,27 +1484,32 @@ abstract class AbstractAbapConnection
     // refusal anywhere in the same request is the verdict.
     const renewal: CredentialRenewal = { spent: false };
 
-    // Get the wire ready for a mutation before sending it. A failure of the
-    // exchange itself does not stop the request — the CSRF recovery below
-    // handles a token that is missing — but a refused credential does.
-    if (mutation && !this.transport.csrfToken()) {
-      try {
+    try {
+      // Whether the request may go there at all, before anything is done for
+      // it: no credential is asked and no token fetched for an address the
+      // wire does not send to.
+      this.transport.admitAddress?.(requestUrl);
+
+      // Get the wire ready for a mutation before sending it. A failure of the
+      // exchange itself does not stop the request — the CSRF recovery below
+      // handles a token that is missing — but a refused credential does.
+      if (mutation && !this.transport.csrfToken()) {
         await this.readyWireUpfront(renewal, lease, flagsOf(options));
-      } catch (error) {
-        // `noLog`: a request that ends before it is sent still writes its
-        // one quiet line — the fetch's answer is the request's.
-        if (options.noLog) {
-          this.logQuietly(() => {
-            const quiet = quietLine(
-              normalizedMethod,
-              endpoint,
-              refusalOf(error) ?? undefined,
-            );
-            this.logger?.error(quiet.line, quiet.facts);
-          });
-        }
-        throw error;
       }
+    } catch (error) {
+      // `noLog`: a request that ends before it is sent still writes its
+      // one quiet line — the fetch's answer is the request's.
+      if (options.noLog) {
+        this.logQuietly(() => {
+          const quiet = quietLine(
+            normalizedMethod,
+            endpoint,
+            refusalOf(error) ?? undefined,
+          );
+          this.logger?.error(quiet.line, quiet.facts);
+        });
+      }
+      throw error;
     }
 
     // The request's own headers: everything but the credential's, which is

@@ -644,8 +644,9 @@ the logoff is the backstop, not the way to finish your work.
    `SAP_SESSIONID_*` (see "Logging a kept session off without `connect()`").
 4. Where it goes: on-premise, the platform's ICF logoff
    (`/sap/public/bc/icf/logoff`). On cloud, the logoff resource the session
-   document links to; when it links none, the same ICF logoff, sent exactly as
-   on-premise. Nothing is left to the server's timeout while a live
+   document links to; when it links none, or an `http` one on a system reached
+   over `https`, the same ICF logoff, sent exactly as on-premise. No redirect
+   is followed. Nothing is left to the server's timeout while a live
    `SAP_SESSIONID_*` is held.
 
 The logoff never carries `sap-contextid` — only `SAP_SESSIONID_*`,
@@ -1110,7 +1111,9 @@ and the type parameter is where that is said: `TTransport` is bound to
 admits HTTP or RFC while "cloud over RFC" does not compile — there is no such
 deployment. The parameter also records what a connection was built with, so a
 signature can ask for `AdtOnPremConnector<IAuthProvider, RfcTransport>` and be
-given one, instead of taking any connection and casting.
+given one, instead of taking any connection and casting. A transport of your own
+decides itself where a request goes; implement the optional `admitAddress(url)`
+to refuse an address before the credential is asked.
 
 ### `HttpTransport` / `RfcTransport`
 
@@ -1131,8 +1134,13 @@ takes no default. In practice you name one of its two subclasses — the session
 mechanism is what differs, and `OnPremHttpTransport` / `CloudHttpTransport` are
 what the connectors' type parameters admit. An HTTP wire is built with its
 `baseUrl`, required: a path a caller sends is put on it, and the requests the
-wire makes on its own — the CSRF fetch, the cloud preflight, the logoff — go to
-its origin. The connection hands the wire no address. `httpClient`, optional
+wire makes on its own — the CSRF fetch, the cloud preflight, the platform's
+logoff — go to its origin; the cloud logoff goes to the link the system
+publishes. The connection hands the wire no address. An absolute URL is sent
+only when it is on that origin (scheme, host and port), and a redirect is
+followed only to the same host name or a subdomain of it, with the port setting
+unchanged and never from `https` to `http`; anything else is refused (25.2.3): see
+[Where a request goes](../README.md#where-a-request-goes). `httpClient`, optional
 (20.0.0), is how the wire reaches the network — an `HttpClientFactory`:
 `create(agents)` returns the axios instance every request goes through, built
 from the wire's two pooled agents (`{ httpAgent, httpsAgent }`) when it first
@@ -1142,6 +1150,9 @@ onResponse)` returns the Node `ClientRequest` a logoff goes out on, whose
 `nodeHttpClient` — axios over those agents, Node's `http` / `https` for the
 logoff — so nothing changes for a wire built without it. A test double goes
 here, under the wire, so what the wire adds to its own requests still runs.
+A client with an adapter of its own, and proxy settings (the client's or the
+environment's), decide themselves where the bytes go: the rule above is held by
+the shipped client and its adapter.
 `RfcTransport` you build
 with `rfcConversationFrom(rfcConfig)`, which takes the RFC config's stated
 address, `client` and `language` as they are and loads the SAP NW RFC SDK only

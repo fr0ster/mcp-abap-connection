@@ -702,10 +702,13 @@ describe('noLog over RFC', () => {
   it('an absolute URL with a user and a password: the line names its path alone', async () => {
     const { connection, entries } = await connected(() => ({ status: 200 }));
     try {
-      await connection.makeAdtRequest({
-        ...request('GET', true),
-        url: `https://UCANARY:PCANARY@sap.invalid${PATH}?secret=QCANARY#frag`,
-      });
+      // Refused before a call is made: over RFC a request names a path.
+      await assert.rejects(
+        connection.makeAdtRequest({
+          ...request('GET', true),
+          url: `https://UCANARY:PCANARY@sap.invalid${PATH}?secret=QCANARY#frag`,
+        }),
+      );
       assertQuiet(entries, 'GET');
     } finally {
       await connection.disconnect();

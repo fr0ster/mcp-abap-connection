@@ -201,6 +201,18 @@ export interface IAdtTransport {
   close(context: IAdtSessionContext, written?: () => void): Promise<void>;
 
   /**
+   * Throws, in fixed words, for an address this wire does not send a request
+   * to: one that is not on the system it is for.
+   *
+   * Asked by the connection before anything is done for the request — no
+   * credential is asked, no token fetched, no header written. The wire checks
+   * again in `send()`, on the address it is about to use. Optional: a wire
+   * without it is asked nothing here, and answers for its addresses in
+   * `send()`.
+   */
+  admitAddress?(url: string): void;
+
+  /**
    * Issue one request.
    *
    * Throws for a status `validateStatus` does not admit, carrying `response`

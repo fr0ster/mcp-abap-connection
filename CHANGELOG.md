@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [25.2.3] - 2026-12-19
+
+### Fixed
+
+- **A request goes only to the system the connection is for; an address on
+  another origin is refused.** A request takes a path, or an address on the
+  configured origin: the scheme, host and port of the configured `url` (an HTTP
+  wire's `baseUrl`). Over RFC it takes a path.
+- **A redirect to another host or port, or from `https` to `http`, is not
+  followed:** configure the address the system answers at. One to the same host
+  name or a subdomain of it with the port setting unchanged is followed, from
+  `http` to `https` too.
+- **The logoff follows no redirect,** and a cloud system reached over `https` is
+  logged off over `https`: a logoff link published as `http` is not used, and
+  the platform's ICF logoff is sent instead.
+
+### Added
+
+- Optional `admitAddress(url)` on `IAdtTransport`: a transport of your own may
+  refuse an address before the credential is asked. Without it nothing changes.
+
+See [README — Where a request goes](README.md#where-a-request-goes).
+
 ## [25.2.2] - 2026-12-01
 
 One per-request option, declared by `IAbapRequestOptions` in
@@ -3249,7 +3272,8 @@ const connection = createAbapConnection(config, logger);
 - JWT token refresh now properly handles connection errors (401/403 during initial connect)
 - Permission errors (403 with "ExceptionResourceNoAccess") no longer trigger JWT refresh loops
 - Proper separation: base class handles HTTP/session, concrete classes handle auth-specific errors
-[Unreleased]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.2...HEAD
+[Unreleased]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.3...HEAD
+[25.2.3]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.2...v25.2.3
 [25.2.2]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.1...v25.2.2
 [25.2.1]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.0...v25.2.1
 [25.2.0]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.1.0...v25.2.0
