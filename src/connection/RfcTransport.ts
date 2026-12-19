@@ -639,10 +639,28 @@ export class RfcTransport implements IOnPremTransport {
     this.logQuietly(() => 'RFC conversation closed');
   }
 
-  async send(request: IAdtTransportRequest): Promise<IAdtTransportResponse> {
+  /**
+   * A path, and nothing else: it is written into the request line as it
+   * stands. Anything that does not start with `/` is refused — this wire has
+   * no HTTP origin for an absolute address to be on, and
+   * `SADT_REST_RFC_ENDPOINT` dumps on one (`STRING_OFFSET_TOO_LARGE`).
+   */
+  admitAddress(url: string): void {
+    if (!url.startsWith('/')) {
+      throw new Error(
+        'A request over RFC names a path that starts with "/"; the request was not sent.',
+      );
+    }
+  }
+
+  async send(handed: IAdtTransportRequest): Promise<IAdtTransportResponse> {
     if (!this.conversation?.alive) {
       throw new Error('RFC transport is not open. Call connect() first.');
     }
+    // Read once: what is checked is what is sent, whatever is awaited between.
+    const { url, ...rest } = handed;
+    this.admitAddress(url);
+    const request: IAdtTransportRequest = { ...rest, url };
     // The same verdict HTTP takes: the flag the connection sets, or a session
     // header the caller wrote itself. A caller that asks for the lock's
     // session either way has to land on the conversation that holds it.

@@ -290,7 +290,7 @@ describe('addressing the wire', () => {
     }
   });
 
-  it('leaves an address that is already absolute alone', async () => {
+  it('sends to its own origin written out, and to no other', async () => {
     const own = await startSapStub();
     const other = await startSapStub();
     try {
@@ -300,14 +300,21 @@ describe('addressing the wire', () => {
 
       await transport.send({
         method: 'GET',
-        url: `${other.baseUrl}/sap/bc/adt/discovery`,
+        url: `${own.baseUrl}/sap/bc/adt/discovery`,
       });
+      await assert.rejects(
+        transport.send({
+          method: 'GET',
+          url: `${other.baseUrl}/sap/bc/adt/discovery`,
+        }),
+        /is not on the system this connection is for/,
+      );
 
-      assert.deepStrictEqual(own.requests, []);
       assert.deepStrictEqual(
-        other.requests.map((request) => request.path),
+        own.requests.map((request) => request.path),
         ['/sap/bc/adt/discovery'],
       );
+      assert.deepStrictEqual(other.requests, []);
     } finally {
       await own.close();
       await other.close();

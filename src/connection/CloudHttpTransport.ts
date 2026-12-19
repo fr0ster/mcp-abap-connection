@@ -202,7 +202,7 @@ export class CloudHttpTransport
   /**
    * An href resolved against the document that published it, as a link in an
    * Atom document is. Resolved at open, so the close has nothing left that can
-   * throw: an href that is no URL is said once and leaves nothing to send.
+   * throw: an href that is no URL, or leaves `https:`, is said once and not used.
    */
   private resolveLink(
     href: string | undefined,
@@ -210,7 +210,19 @@ export class CloudHttpTransport
   ): string | null {
     if (!href) return null;
     try {
-      return new URL(href, documentUrl).toString();
+      const link = new URL(href, documentUrl);
+      // A system reached over `https:` is logged off over it: the close sends
+      // the platform's own logoff instead.
+      if (
+        link.protocol !== 'https:' &&
+        link.protocol !== new URL(documentUrl).protocol
+      ) {
+        this.logger?.debug(
+          'The server published a logoff link that is not https; it is not used',
+        );
+        return null;
+      }
+      return link.toString();
     } catch {
       this.logger?.debug(
         `The server published a logoff link that is no URL: ${href}`,

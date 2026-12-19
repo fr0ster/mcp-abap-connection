@@ -337,6 +337,23 @@ Nothing else is sent again: a failed request — the CSRF token fetch included
 (21.0.0) — is its own error. A request with `noResend: true` (25.1.0) gets none
 of these three resends: see the request options below.
 
+### Where a request goes
+
+Only to the system the connection is for (25.2.3). Over HTTP, `url` in
+`makeAdtRequest` is a path, put on the configured `url`, or an address on the
+configured origin — the same scheme, host and port. Over RFC it is a path.
+Anything else is refused before the credential is asked or anything is sent,
+and the session stays.
+
+A redirect is followed to the same host name or a subdomain of it, with the port
+setting unchanged, from `http` to `https` too. A redirect to another host or
+port, or from `https` to `http`, is not followed, so configure the address the
+system answers at — the application server's, not the message server's.
+
+The cloud logoff goes to the link the system publishes in its session document;
+when it publishes none, or an `http` one on a system reached over `https`, the
+platform's ICF logoff is sent to the configured origin.
+
 ### Request options: `noResend`, `noLog`, `stateless`
 
 Since 25.1.0, optional flags of `IAbapRequestOptions` change one request and
@@ -446,8 +463,8 @@ const source = await connection.makeAdtRequest({
   with its headers and an empty body, instead of a refusal: SAP's answer to a
   conditional read (`If-None-Match`), not a failure. It is logged as an answer,
   not as an error. Every other status keeps the verdict it has without the
-  flag (a `401` still goes to the provider, a redirect is still followed over
-  HTTP, a `404` or `500` is still refused), and every resend stays as it is —
+  flag (a `401` still goes to the provider, a redirect on the system is still
+  followed over HTTP, a `404` or `500` is still refused), and every resend stays as it is —
   the CSRF recovery, the resend after the credential's renewal and the
   dead-pooled-socket resend send the same request, so a `304` to one of them is
   admitted too. Over HTTP and RFC alike. With `noResend` as well, `noResend`'s
