@@ -466,9 +466,12 @@ describe('a redirect between the addresses of a landscape', () => {
     back?: string,
   ) {
     const first: string[] = [];
+    /** The headers of each request the redirecting system got. */
+    const firstHeaders: IncomingHttpHeaders[] = [];
     const second: { method: string; headers: IncomingHttpHeaders }[] = [];
     const redirecting = (req: IncomingMessage, res: ServerResponse) => {
       first.push(req.url ?? '');
+      firstHeaders.push(req.headers);
       req.resume();
       res.writeHead(status, { location: `${to}${req.url}` }).end();
     };
@@ -525,7 +528,7 @@ describe('a redirect between the addresses of a landscape', () => {
       }),
       null,
     );
-    return { connection, first, second };
+    return { connection, first, firstHeaders, second };
   }
 
   for (const [name, from, to] of [
@@ -559,6 +562,61 @@ describe('a redirect between the addresses of a landscape', () => {
       await connection.disconnect();
     });
   }
+
+  it('carries the credential the first hop sent, not the first spelling the request held', async () => {
+    const { connection, firstHeaders, second } = await landscape(
+      'http://sap.test',
+      'http://app.sap.test',
+      307,
+    );
+    await connection.connect();
+
+    // The caller's `authorization` and the provider's `Authorization`: the
+    // client sends one of them, and the hop must carry that one.
+    await connection.makeAdtRequest({
+      method: 'POST',
+      url: PATH,
+      timeout: 0,
+      data: '<x/>',
+      headers: { authorization: 'caller' },
+    });
+
+    const sentFirst = firstHeaders[firstHeaders.length - 1]?.authorization;
+    assert.ok(sentFirst !== undefined);
+    assert.strictEqual(
+      second[second.length - 1]?.headers.authorization,
+      sentFirst,
+    );
+    await connection.disconnect();
+  });
+
+  it("carries no credential the first hop did not send as a header: the URL's userinfo", async () => {
+    // axios sends the userinfo as Basic, takes the request's Authorization
+    // off, and restores the Basic on a same-origin hop only.
+    const { connection, firstHeaders, second } = await landscape(
+      'http://user:secret@sap.test',
+      'http://app.sap.test',
+      307,
+    );
+    await connection.connect();
+
+    await connection.makeAdtRequest({
+      method: 'POST',
+      url: PATH,
+      timeout: 0,
+      data: '<x/>',
+    });
+
+    assert.strictEqual(
+      firstHeaders[firstHeaders.length - 1]?.authorization,
+      `Basic ${Buffer.from('user:secret').toString('base64')}`,
+    );
+    assert.strictEqual(
+      second[second.length - 1]?.headers.authorization,
+      undefined,
+    );
+    await connection.disconnect();
+  });
 
   for (const [name, from, to] of [
     ['https to http', 'https://sap.test', 'http://sap.test'],

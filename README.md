@@ -345,10 +345,22 @@ configured origin — the same scheme, host and port. Over RFC it is a path.
 Anything else is refused before the credential is asked or anything is sent,
 and the session stays.
 
-A redirect is followed to the same host name or a subdomain of it, with the port
-setting unchanged, from `http` to `https` too. A redirect to another host or
-port, or from `https` to `http`, is not followed, so configure the address the
+A redirect is followed hop by hop, each hop checked against the address of the
+hop just before it (the request's own address for the first): it is followed
+when it goes to the same host name or a subdomain of it, on the same port —
+the same port number, or both left to their scheme, so the step from `http` on
+its default port to `https` on its default port moves from 80 to 443 — and
+keeps the scheme or goes from `http` to `https`. A redirect to another host, a
+parent domain or another port, or from `https` to `http`, is not followed: the
+request fails before anything is sent there, so configure the address the
 system answers at — the application server's, not the message server's.
+
+A followed hop carries the `Authorization` and `Cookie` headers the hop before
+it sent — so, hop after hop, what the first one sent — exactly as they went on
+the wire: one value per name, whatever spelling the request held. A header the
+first hop did not send is not added. A credential in the configured URL's
+userinfo is sent by the HTTP client as Basic, and on a redirect only to the same
+origin (scheme, host and port).
 
 The cloud logoff goes to the link the system publishes in its session document;
 when it publishes none, or an `http` one on a system reached over `https`, the

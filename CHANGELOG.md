@@ -16,8 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `baseURL`). axios 1.22 and later also take `Authorization` and `Cookie` off a
   redirect hop that changes the origin; a hop the HTTP wire follows — the same
   host name or a subdomain of it, the port setting unchanged, `http` up to
-  `https` ([25.2.3](#2523---2026-12-19)) — still carries the credential and the
-  session the request carried, as before. Every other hop is refused as before.
+  `https` ([25.2.3](#2523---2026-12-19)) — still carries the `Authorization`
+  and `Cookie` the hop before it sent, as they went on the wire (one value per
+  name), and nothing the first hop did not send: a credential in the URL's
+  userinfo still reaches only a same-origin hop. Every other hop is refused as
+  before.
 
 ### Changed
 
