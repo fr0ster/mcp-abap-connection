@@ -31,6 +31,12 @@ import {
 import { CSRF_ERROR_MESSAGES } from './csrfConfig.js';
 import * as csrfRetry from './csrfRetry.js';
 import { carryExact, toCallerView } from './exactText.js';
+import {
+  connectionTag,
+  oneLine,
+  oneLineClipped,
+  tagged,
+} from './exchangeIds.js';
 import { asArrived, factWords, failureCopy } from './failureFacts.js';
 import {
   type IAdtSessionContext,
@@ -90,15 +96,20 @@ const OUTRANK_THE_CREDENTIAL = ['x-csrf-token', 'content-type', 'accept'];
 type SessionObservation = 'kept' | 'lost';
 
 /**
- * The first 200 characters of a refusal's body, for a log line. The body is
+ * The start of a refusal's body, for a log line's fields, on one line: at
+ * most `limit` (and 200) characters of what is logged — escaped first, then
+ * cut, never inside an escape (`oneLineClipped`); none for a limit of `0`. The body is
  * the wire's, from outside the type system: an absent one, or one that will
  * not serialise (circular, a throwing `toJSON`), is no preview — never a throw
  * that would stand in for the refusal and skip what the answer means.
  */
-function dataPreview(data: unknown): string | undefined {
-  if (typeof data === 'string') return data.slice(0, 200);
+function dataPreview(data: unknown, limit: number): string | undefined {
+  const chars = Math.min(200, limit);
+  if (!(chars > 0)) return undefined;
+  if (typeof data === 'string') return oneLineClipped(data, chars);
   try {
-    return JSON.stringify(data)?.slice(0, 200);
+    const json = JSON.stringify(data);
+    return json === undefined ? undefined : oneLineClipped(json, chars);
   } catch {
     return undefined;
   }
@@ -109,6 +120,13 @@ type RequestFlags = Pick<
   IAdtTransportRequest,
   'noResend' | 'noLog' | 'rawText'
 >;
+
+/**
+ * A request's flags, and the prefix of its log lines, for an exchange the
+ * connection makes on the request's behalf (a CSRF fetch): the exchange's own
+ * lines about the request — its session lost — carry the request's prefix.
+ */
+type ExchangeFlags = RequestFlags & { tag?: string | undefined };
 
 /** A request's `noResend`, `noLog` and `rawText`, and nothing else of it. */
 function flagsOf(request: RequestFlags): RequestFlags {
@@ -1158,6 +1176,8 @@ abstract class AbstractAbapConnection
     reason: string,
     /** Lost by a `noLog` request's answer: the caller is told, nothing logged. */
     quiet = false,
+    /** The prefix of the request whose answer showed the loss, when one did. */
+    tag?: string,
   ): void {
     // The instance's one session is gone: it is spent, as after disconnect().
     // Nothing else is decided here — the caller is told, and decides. The
@@ -1169,7 +1189,9 @@ abstract class AbstractAbapConnection
       this.lifecycle.markDisconnected();
     });
     if (!quiet) {
-      this.logQuietly(() => this.logger?.warn(`Session lost: ${reason}`));
+      this.logQuietly(() =>
+        this.logger?.warn(tagged(tag, `Session lost: ${reason}`)),
+      );
     }
   }
 
@@ -1225,6 +1247,8 @@ abstract class AbstractAbapConnection
     keepAnswer = false,
     /** The answer is a `noLog` request's: the wire logs nothing of it. */
     quiet = false,
+    /** The prefix of the request this answers; absent for the connection's own exchanges. */
+    tag?: string,
   ): SessionObservation {
     // Fenced by SESSION GENERATION, not by the teardown epoch. Only a
     // caller-initiated teardown moves the epoch — a recovery deliberately does
@@ -1242,7 +1266,10 @@ abstract class AbstractAbapConnection
       // `noLog`: the request's one line is its quiet one.
       if (!quiet) {
         this.logger?.debug(
-          'Ignoring a response from a previous session: its effects are fenced',
+          tagged(
+            tag,
+            'Ignoring a response from a previous session: its effects are fenced',
+          ),
         );
       }
       return 'kept';
@@ -1255,6 +1282,7 @@ abstract class AbstractAbapConnection
       this.lifecycle.observe(this.transport.sessionFingerprint()),
       keepAnswer,
       quiet,
+      tag,
     );
   }
 
@@ -1279,6 +1307,7 @@ abstract class AbstractAbapConnection
     keepAnswer: boolean,
     /** A `noLog` request's answer: the loss and its logoff write no line. */
     quiet = false,
+    tag?: string,
   ): SessionObservation {
     if (classification !== 'replaced') return 'kept';
 
@@ -1301,7 +1330,7 @@ abstract class AbstractAbapConnection
       quiet ? { ...this.sessionContext(), noLog: true } : this.sessionContext(),
     );
     this.clearSessionState();
-    this.raiseSessionLost('the session cookie changed under us', quiet);
+    this.raiseSessionLost('the session cookie changed under us', quiet, tag);
     // A stateless request's answer is SAP's, and valid: it is returned, marked,
     // the session already lost (fr0ster/mcp-abap-adt#354). Nothing is sent
     // again for it. A stateful request — the one a lock is taken and released
@@ -1456,64 +1485,18 @@ abstract class AbstractAbapConnection
     }
   }
 
-  private async performRequest<T, D>(
-    options: AbapRequestOptions,
-    lease: Pick<RequestLease, 'generation'>,
-  ): Promise<IAdtWireResponse<T, D>> {
-    const {
-      url: endpoint,
-      method,
-      timeout,
-      data,
-      params,
-      headers: customHeaders,
-    } = options;
-    const normalizedMethod = method.toUpperCase();
-
-    // The PATH, not an address. Which server it belongs in front of — or
-    // whether it belongs in front of one at all — is the wire's to say.
-    const requestUrl = endpoint;
-
-    const mutation =
-      normalizedMethod === 'POST' ||
-      normalizedMethod === 'PUT' ||
-      normalizedMethod === 'DELETE';
-
-    // One per request (H5): whichever of the upfront token fetch or a later
-    // rejection meets a refused credential first spends it, and a second
-    // refusal anywhere in the same request is the verdict.
-    const renewal: CredentialRenewal = { spent: false };
-
-    try {
-      // Whether the request may go there at all, before anything is done for
-      // it: no credential is asked and no token fetched for an address the
-      // wire does not send to.
-      this.transport.admitAddress?.(requestUrl);
-
-      // Get the wire ready for a mutation before sending it. A failure of the
-      // exchange itself does not stop the request — the CSRF recovery below
-      // handles a token that is missing — but a refused credential does.
-      if (mutation && !this.transport.csrfToken()) {
-        await this.readyWireUpfront(renewal, lease, flagsOf(options));
-      }
-    } catch (error) {
-      // `noLog`: a request that ends before it is sent still writes its
-      // one quiet line — the fetch's answer is the request's.
-      if (options.noLog) {
-        this.logQuietly(() => {
-          const quiet = quietLine(
-            normalizedMethod,
-            endpoint,
-            refusalOf(error) ?? undefined,
-          );
-          this.logger?.error(quiet.line, quiet.facts);
-        });
-      }
-      throw error;
-    }
-
-    // The request's own headers: everything but the credential's, which is
-    // written fresh onto a copy of these for every attempt (`authorizedFrom`).
+  /**
+   * A request's own headers, before the credential's: `Accept`, the caller's,
+   * the connection id, the request id (the caller's, else `mintedRequestId`)
+   * and the profiling request — read from what the caller and the connection
+   * hold at the call. Pure: the tag of a line written before a request's
+   * headers are built is read from a second call, and nothing of that call is
+   * sent.
+   */
+  private ownRequestHeaders(
+    customHeaders: Record<string, string> | undefined,
+    mintedRequestId: string,
+  ): Record<string, string> {
     const requestHeaders: Record<string, string> = {};
     if (!customHeaders?.Accept) {
       requestHeaders.Accept =
@@ -1547,7 +1530,7 @@ abstract class AbstractAbapConnection
     // asked for, silently. The name is matched without case because HTTP does
     // not distinguish it and callers spell it both ways.
     if (!hasHeader(requestHeaders, 'sap-adt-request-id')) {
-      requestHeaders['sap-adt-request-id'] = randomUUID().replace(/-/g, '');
+      requestHeaders['sap-adt-request-id'] = mintedRequestId;
     }
     if (
       this.profilingRequest !== null &&
@@ -1555,6 +1538,95 @@ abstract class AbstractAbapConnection
     ) {
       requestHeaders['X-sap-adt-profiling'] = this.profilingRequest;
     }
+    return requestHeaders;
+  }
+
+  private async performRequest<T, D>(
+    options: AbapRequestOptions,
+    lease: Pick<RequestLease, 'generation'>,
+  ): Promise<IAdtWireResponse<T, D>> {
+    const {
+      url: endpoint,
+      method,
+      timeout,
+      data,
+      params,
+      headers: customHeaders,
+    } = options;
+    const normalizedMethod = method.toUpperCase();
+
+    // The PATH, not an address. Which server it belongs in front of — or
+    // whether it belongs in front of one at all — is the wire's to say.
+    const requestUrl = endpoint;
+
+    const mutation =
+      normalizedMethod === 'POST' ||
+      normalizedMethod === 'PUT' ||
+      normalizedMethod === 'DELETE';
+
+    // One per request (H5): whichever of the upfront token fetch or a later
+    // rejection meets a refused credential first spends it, and a second
+    // refusal anywhere in the same request is the verdict.
+    const renewal: CredentialRenewal = { spent: false };
+
+    // The request id this request is sent with unless the caller names its
+    // own. Minted before the upfront CSRF fetch, so a line written before the
+    // request's headers are built — the fetch's — names the ids the request
+    // will be built with; nothing else about the request moves.
+    const mintedRequestId = randomUUID().replace(/-/g, '');
+    // Read once, when first needed, and reused: the ids are the ones the
+    // request will be built with, before any credential writes — nothing has
+    // been sent yet.
+    let earlyTag: string | undefined;
+    const tagBeforeHeaders = (): string => {
+      earlyTag ??= connectionTag(
+        this.ownRequestHeaders(customHeaders, mintedRequestId),
+      );
+      return earlyTag;
+    };
+
+    try {
+      // Whether the request may go there at all, before anything is done for
+      // it: no credential is asked and no token fetched for an address the
+      // wire does not send to.
+      this.transport.admitAddress?.(requestUrl);
+
+      // Get the wire ready for a mutation before sending it. A failure of the
+      // exchange itself does not stop the request — the CSRF recovery below
+      // handles a token that is missing — but a refused credential does.
+      if (mutation && !this.transport.csrfToken()) {
+        await this.readyWireUpfront(renewal, lease, {
+          ...flagsOf(options),
+          tag: tagBeforeHeaders(),
+        });
+      }
+    } catch (error) {
+      // `noLog`: a request that ends before it is sent still writes its
+      // one quiet line — the fetch's answer is the request's.
+      if (options.noLog) {
+        this.logQuietly(() => {
+          const quiet = quietLine(
+            normalizedMethod,
+            endpoint,
+            refusalOf(error) ?? undefined,
+          );
+          this.logger?.error(
+            tagged(tagBeforeHeaders(), quiet.line),
+            quiet.facts,
+          );
+        });
+      }
+      throw error;
+    }
+
+    // The request's own headers: everything but the credential's, which is
+    // written fresh onto a copy of these for every attempt (`authorizedFrom`).
+    // Built here, after the upfront CSRF fetch, from what the caller and the
+    // connection hold now.
+    const requestHeaders = this.ownRequestHeaders(
+      customHeaders,
+      mintedRequestId,
+    );
 
     // The session mode is NOT a header here. How a request asks for the
     // stateful session is the wire's: HTTP says it with
@@ -1645,7 +1717,12 @@ abstract class AbstractAbapConnection
     // is a status to put on it (`quietLine`).
     if (!options.noLog) {
       this.logger?.debug(
-        `Executing ${normalizedMethod} request to: ${requestUrl}`,
+        // The ids of the headers this attempt is sent with, the credential's
+        // writing included — what SAP receives.
+        tagged(
+          connectionTag(requestConfig.headers),
+          `Executing ${oneLine(normalizedMethod)} request to: ${oneLine(requestUrl)}`,
+        ),
         {
           type: 'REQUEST_INFO',
           url: requestUrl,
@@ -1663,10 +1740,17 @@ abstract class AbstractAbapConnection
       this.logQuietly(() => {
         if (options.noLog) {
           const quiet = quietLine(normalizedMethod, requestUrl, response);
-          this.logger?.debug(quiet.line, quiet.facts);
+          this.logger?.debug(
+            tagged(connectionTag(requestConfig.headers), quiet.line),
+            quiet.facts,
+          );
           return;
         }
-        this.logger?.debug(`Request succeeded with status ${response.status}`, {
+        const succeeded = tagged(
+          connectionTag(requestConfig.headers),
+          `Request succeeded with status ${response.status}`,
+        );
+        this.logger?.debug(succeeded, {
           type: 'REQUEST_SUCCESS',
           status: response.status,
           url: requestUrl,
@@ -1722,6 +1806,7 @@ abstract class AbstractAbapConnection
       lease.generation,
       !isStatefulRequest(requestConfig),
       requestConfig.noLog === true,
+      connectionTag(requestConfig.headers),
     );
     const answer = response as unknown as IAdtWireResponse<T, D>;
     // The answer itself says the session is gone: a field, on the one object
@@ -1819,6 +1904,8 @@ abstract class AbstractAbapConnection
   ): Promise<IAdtWireResponse<T, D>> {
     const requestUrl = requestConfig.url;
     const normalizedMethod = requestConfig.method;
+    // The ids of the attempt that failed, as sent.
+    const tag = connectionTag(requestConfig.headers);
     // FENCE FIRST, before anything reads or writes shared state.
     //
     // Fencing observeResponse() alone was not enough, and the gap was wide:
@@ -1837,11 +1924,14 @@ abstract class AbstractAbapConnection
             requestUrl,
             refusalOf(error) ?? undefined,
           );
-          this.logger?.debug(fenced.line, fenced.facts);
+          this.logger?.debug(tagged(tag, fenced.line), fenced.facts);
           return;
         }
         this.logger?.debug(
-          'A request from a previous session failed; its recovery is fenced',
+          tagged(
+            tag,
+            'A request from a previous session failed; its recovery is fenced',
+          ),
         );
       });
       throw error;
@@ -1857,7 +1947,7 @@ abstract class AbstractAbapConnection
     } = {
       type: 'REQUEST_ERROR',
       // The failure's facts, never its text: a network error's names the host.
-      message: `Request failed: ${factWords(error)}`,
+      message: tagged(tag, `Request failed: ${factWords(error)}`),
       url: requestUrl,
       method: normalizedMethod,
       status: refusalOf(error)?.status,
@@ -1876,12 +1966,17 @@ abstract class AbstractAbapConnection
     if (quiet) {
       this.logQuietly(() => {
         if (refusal?.status === 404)
-          this.logger?.debug(quiet.line, quiet.facts);
-        else this.logger?.error(quiet.line, quiet.facts);
+          this.logger?.debug(tagged(tag, quiet.line), quiet.facts);
+        else this.logger?.error(tagged(tag, quiet.line), quiet.facts);
       });
     }
     if (refusal) {
-      errorDetails.data = dataPreview(refusal.data);
+      // The wire's body limit holds here too: over RFC and HTTP alike, none
+      // without `logWire`, and at most `maxLoggedBodyChars`.
+      errorDetails.data = dataPreview(
+        refusal.data,
+        this.transport.loggedBodyChars?.() ?? 200,
+      );
 
       // Every wire's refusal, not only axios's. A response the connection
       // never observed is a session replacement it never noticed. A stateless
@@ -1892,11 +1987,12 @@ abstract class AbstractAbapConnection
         lease.generation,
         !isStatefulRequest(requestConfig),
         requestConfig.noLog === true,
+        tag,
       );
       if (observed === 'lost') throw this.markedLost(error);
     }
 
-    this.throwIfSessionDead(error, lease, quiet !== null);
+    this.throwIfSessionDead(error, lease, quiet !== null, tag);
 
     // Check if this is a network error (connection refused, timeout, DNS, etc.)
     // Don't retry for network errors - these indicate infrastructure/VPN issues
@@ -1906,7 +2002,10 @@ abstract class AbstractAbapConnection
       if (!quiet) {
         this.logQuietly(() =>
           this.logger?.error(
-            `Network error - cannot connect to SAP system: ${errorDetails.message}`,
+            tagged(
+              tag,
+              `Network error - cannot connect to SAP system: Request failed: ${factWords(error)}`,
+            ),
             errorDetails,
           ),
         );
@@ -1943,7 +2042,10 @@ abstract class AbstractAbapConnection
     ) {
       if (!quiet) {
         this.logger?.debug(
-          'CSRF token validation failed, fetching new token and retrying request',
+          tagged(
+            tag,
+            'CSRF token validation failed, fetching new token and retrying request',
+          ),
           {
             url: requestUrl,
             method: normalizedMethod,
@@ -1953,7 +2055,10 @@ abstract class AbstractAbapConnection
 
       try {
         this.setCsrfToken(
-          await this.fetchCsrfToken(requestUrl, lease, flagsOf(requestConfig)),
+          await this.fetchCsrfToken(requestUrl, lease, {
+            ...flagsOf(requestConfig),
+            tag,
+          }),
         );
         const refreshedToken = this.getCsrfToken();
         if (refreshedToken) {
@@ -1982,10 +2087,17 @@ abstract class AbstractAbapConnection
             lease.generation,
             !isStatefulRequest(requestConfig),
             requestConfig.noLog === true,
+            // The resend's ids: its headers, re-authorized, as sent.
+            connectionTag(requestConfig.headers),
           );
           if (observed === 'lost') throw this.markedLost(retryError);
         }
-        this.throwIfSessionDead(retryError, lease, quiet !== null);
+        this.throwIfSessionDead(
+          retryError,
+          lease,
+          quiet !== null,
+          connectionTag(requestConfig.headers),
+        );
         // A session verdict outranks the error that started the retry: the
         // caller can retry a 403 itself, but it cannot discover that its lock
         // handle is dead from a 403. So does the credential's failure, which
@@ -1996,7 +2108,10 @@ abstract class AbstractAbapConnection
         if (!quiet) {
           this.logQuietly(() =>
             this.logger?.debug(
-              `CSRF retry failed; rethrowing original error: ${factWords(retryError)}`,
+              tagged(
+                connectionTag(requestConfig.headers),
+                `CSRF retry failed; rethrowing original error: ${factWords(retryError)}`,
+              ),
             ),
           );
         }
@@ -2030,7 +2145,12 @@ abstract class AbstractAbapConnection
     // request's refusal marked `sessionLost` above all: no provider is asked.
     if (this.isSessionVerdict(failure)) throw failure;
     // A resend inside the wire's recovery that met a dead session.
-    this.throwIfSessionDead(failure, lease, requestConfig.noLog === true);
+    this.throwIfSessionDead(
+      failure,
+      lease,
+      requestConfig.noLog === true,
+      connectionTag(requestConfig.headers),
+    );
     // `noResend`: nothing to renew for, since nothing is resent — the refusal
     // is the caller's answer, and the provider is not asked.
     if (requestConfig.noResend) throw failure;
@@ -2048,7 +2168,10 @@ abstract class AbstractAbapConnection
     try {
       if (rejection.at === 'logon') {
         this.transport.adoptCsrfToken(null);
-        await this.ensureWireReady(lease, flagsOf(requestConfig));
+        await this.ensureWireReady(lease, {
+          ...flagsOf(requestConfig),
+          tag: connectionTag(requestConfig.headers),
+        });
         const token = this.transport.csrfToken();
         if (token && ['POST', 'PUT', 'DELETE'].includes(requestConfig.method)) {
           requestHeaders['x-csrf-token'] = token;
@@ -2075,10 +2198,16 @@ abstract class AbstractAbapConnection
           lease.generation,
           !isStatefulRequest(requestConfig),
           requestConfig.noLog === true,
+          connectionTag(requestConfig.headers),
         );
         if (observed === 'lost') throw this.markedLost(again);
       }
-      this.throwIfSessionDead(again, lease, requestConfig.noLog === true);
+      this.throwIfSessionDead(
+        again,
+        lease,
+        requestConfig.noLog === true,
+        connectionTag(requestConfig.headers),
+      );
       const secondRejection = this.credentialRejection(again);
       if (!secondRejection) throw again;
       throw new AuthRefusedError(
@@ -2104,15 +2233,18 @@ abstract class AbstractAbapConnection
     lease: Pick<RequestLease, 'generation'>,
     /** A `noLog` request's: the loss reaches the caller, no line. */
     quiet = false,
+    /** The prefix of the request whose answer said so. */
+    tag?: string,
   ): void {
     if (error instanceof WireSessionLostError) {
-      this.throwWireSessionLost(error, lease, quiet);
+      this.throwWireSessionLost(error, lease, quiet, tag);
     }
     if (!this.isDeadSessionResponse(error)) return;
     if (!this.lifecycle.isCurrent(lease)) return;
     this.raiseSessionLost(
       'the server reports the session no longer exists',
       quiet,
+      tag,
     );
     // No internal retry: a blind retry here is what produced further locks
     // in the field. The caller decides.
@@ -2134,9 +2266,10 @@ abstract class AbstractAbapConnection
     error: WireSessionLostError,
     lease: Pick<RequestLease, 'generation'>,
     quiet = false,
+    tag?: string,
   ): void {
     if (!this.lifecycle.isCurrent(lease)) return;
-    this.raiseSessionLost('the wire reports the session ended', quiet);
+    this.raiseSessionLost('the wire reports the session ended', quiet, tag);
     const verdict = sessionError(
       ADT_SESSION_ERROR.SESSION_REPLACED,
       "The RFC conversation that carried this connection's SAP session has ended; any lock held in it is gone. Create a new connection for a new session.",
@@ -2249,7 +2382,7 @@ abstract class AbstractAbapConnection
      * a refused logon included, the provider not asked — is the request's
      * answer: the request is not sent. `noLog`: no line of the fetch's own.
      */
-    flags: RequestFlags = {},
+    flags: ExchangeFlags = {},
   ): Promise<void> {
     for (;;) {
       try {
@@ -2275,7 +2408,10 @@ abstract class AbstractAbapConnection
         if (!(error instanceof WireLogonError)) {
           if (!flags.noLog) {
             this.logger?.debug(
-              `Could not fetch CSRF token upfront, will retry on error: ${factWords(error)}`,
+              tagged(
+                flags.tag,
+                `Could not fetch CSRF token upfront, will retry on error: ${factWords(error)}`,
+              ),
             );
           }
           return;
@@ -2316,8 +2452,8 @@ abstract class AbstractAbapConnection
      * Omitted during connect(), which has no lease.
      */
     fence?: number | Pick<RequestLease, 'generation'>,
-    /** The flags of the request the token is fetched for. */
-    flags: RequestFlags = {},
+    /** The flags of the request the token is fetched for, and its prefix. */
+    flags: ExchangeFlags = {},
   ): Promise<string> {
     // Dropped first, because this is only ever reached to REPLACE one: the
     // establishment is idempotent and would hand back the very token the
@@ -2378,8 +2514,8 @@ abstract class AbstractAbapConnection
   private async ensureWireReady(
     /** The request's lease: fences what is sent and the response effects. */
     lease: Pick<RequestLease, 'generation'>,
-    /** The flags of the request the wire is made ready for. */
-    flags: RequestFlags = {},
+    /** The flags of the request the wire is made ready for, and its prefix. */
+    flags: ExchangeFlags = {},
   ): Promise<void> {
     await this.transport.establish(this.leasedContext(lease, undefined, flags));
   }
@@ -2403,8 +2539,8 @@ abstract class AbstractAbapConnection
   private leasedContext(
     lease?: Pick<RequestLease, 'generation'>,
     generation: number | undefined = lease?.generation,
-    /** The flags of the request the exchange is made for. */
-    flags: RequestFlags = {},
+    /** The flags of the request the exchange is made for, and its prefix. */
+    flags: ExchangeFlags = {},
   ): IAdtSessionContext {
     const quiet = flags.noLog === true;
     return {
@@ -2438,6 +2574,7 @@ abstract class AbstractAbapConnection
           generation,
           false,
           quiet,
+          flags.tag,
         );
       },
     };

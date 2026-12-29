@@ -40,6 +40,7 @@ import {
   RfcTransport,
 } from '../connection/RfcTransport.js';
 import type { ILogger } from '../logger.js';
+import { bareLine } from './helpers/exchangeLine.js';
 import { type SapStub, startSapStub } from './helpers/sapStub.js';
 import { stubProvider } from './helpers/stubProvider.js';
 
@@ -196,7 +197,8 @@ function recorder(): { logger: ILogger; lines: Line[] } {
   const at =
     (level: string) =>
     (message: string): void => {
-      lines.push({ level, message });
+      // Each run mints its own ids: the lines are compared without them.
+      lines.push({ level, message: bareLine(message) });
     };
   return {
     lines,

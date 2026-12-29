@@ -46,6 +46,7 @@ import axios, {
 import type { ILogger } from '../logger.js';
 import { mergeCookieHeaders } from '../utils/cookies.js';
 import { AuthRefusedError, WireLogonError } from './authErrors.js';
+import { type IWireBodyLogOptions, loggedBodyChars } from './bodyLimit.js';
 import { CSRF_CONFIG, CSRF_ERROR_MESSAGES } from './csrfConfig.js';
 import { rawTextAnswer } from './exactText.js';
 import { factWords, failureCopy, httpFailure } from './failureFacts.js';
@@ -233,6 +234,32 @@ const NOT_THIS_SYSTEM =
 const REDIRECTED_ELSEWHERE =
   'The system answered with a redirect that leaves its own address; the redirect was not followed.';
 
+const REDIRECTED_TO_ANOTHER_CLIENT =
+  'The system answered with a redirect that changes the sap-client of the request; the redirect was not followed.';
+
+/**
+ * The `sap-client` values a query names, in order: a name compared trimmed and
+ * in any case, as ICF reads it, and its list form `sap-client[]` too.
+ */
+function clientsInQuery(search: URLSearchParams): string[] {
+  const named: string[] = [];
+  for (const [name, value] of search) {
+    const key = name.trim().toLowerCase();
+    if (key === 'sap-client' || key === 'sap-client[]') named.push(value);
+  }
+  return named;
+}
+
+/** Whether two hops name the same `sap-client` values, or both none. */
+function sameClients(from: URL, next: URL): boolean {
+  const before = clientsInQuery(from.searchParams);
+  const after = clientsInQuery(next.searchParams);
+  return (
+    before.length === after.length &&
+    before.every((client, index) => client === after[index])
+  );
+}
+
 /** The port a URL is served on: the one it states, else its scheme's. */
 function portOf(url: URL): string {
   return url.port || (url.protocol === 'https:' ? '443' : '80');
@@ -255,6 +282,35 @@ function followsTo(from: URL, next: URL): boolean {
     (next.protocol === from.protocol ||
       (from.protocol === 'http:' && next.protocol === 'https:'))
   );
+}
+
+/** What axios takes off a hop that changes the origin (axios 1.22 and later). */
+const CARRIED_ON_A_HOP = ['authorization', 'cookie'];
+
+/**
+ * Puts back on a followed hop what the hop before it sent and axios took off.
+ *
+ * axios 1.22 and later strip `Authorization` and `Cookie` from every hop that
+ * changes the origin, before the request's own `beforeRedirect` runs; until
+ * then, follow-redirects kept them for the same host name, a subdomain of it
+ * and the step up from `http:` to `https:`. A hop this wire follows is one of
+ * those (`followsTo()`), and every other hop is refused before anything is
+ * sent, so the hop carries the credential and the session the hop before it
+ * sent — read from the headers follow-redirects reports that hop dispatched
+ * (`requestDetails.headers`), after axios merged the names case-insensitively,
+ * never from the request's own header object. A header the hop before did not
+ * send is not added: a credential axios sent as the URL's userinfo is not in
+ * those headers, and axios restores it on a same-origin hop only. Only where
+ * the hop has none of that name.
+ */
+function carryOnHop(hop: object, previous: Record<string, string>): void {
+  const present = new Set(Object.keys(hop).map((name) => name.toLowerCase()));
+  for (const [name, value] of Object.entries(previous)) {
+    const lower = name.toLowerCase();
+    if (!CARRIED_ON_A_HOP.includes(lower) || present.has(lower)) continue;
+    Reflect.set(hop, name, value);
+    present.add(lower);
+  }
 }
 
 /** The platform's logoff, which answers `200` while expiring the session cookie. */
@@ -509,13 +565,27 @@ export class HttpTransport implements IAdtTransport {
      * CSRF fetch, the cloud preflight, the logoff — goes to its origin.
      *
      * `httpClient`: how the wire reaches the network. Absent: `nodeHttpClient`.
+     *
+     * `logWire`, `maxLoggedBodyChars`: how much of a body a log line about a
+     * request on this wire may carry — the connection's preview of a
+     * refusal's body (`loggedBodyChars()`). The HTTP wire writes no body lines
+     * of its own. As over RFC: none without `logWire`.
      */
     private readonly options: {
       client?: string;
       baseUrl: string;
       httpClient?: HttpClientFactory;
-    },
+    } & IWireBodyLogOptions,
   ) {}
+
+  /**
+   * A body reaches a log line only with `logWire`, and then at most
+   * `maxLoggedBodyChars` of it — the connection's refusal preview, the one
+   * body a line about an HTTP request carries.
+   */
+  loggedBodyChars(): number {
+    return loggedBodyChars(this.options);
+  }
 
   /**
    * The system's origin: where the wire's own requests go — the CSRF fetch,
@@ -1086,12 +1156,8 @@ export class HttpTransport implements IAdtTransport {
     } catch {
       search = new URLSearchParams();
     }
-    for (const [name, value] of search) {
-      // A list goes out as `sap-client[]=…`; refused all the same.
-      if (/^sap-client(\[\])?$/.test(name.trim().toLowerCase())) {
-        named.push(value);
-      }
-    }
+    // A list goes out as `sap-client[]=…`; refused all the same.
+    named.push(...clientsInQuery(search));
     // And the cookie ICF also reads: `sap-usercontext=sap-client=<n>` in a
     // caller's `Cookie`. The connection's own CSRF and 401 retries put the
     // whole jar there, so a wire given no client admits the client its jar
@@ -1517,12 +1583,33 @@ export class HttpTransport implements IAdtTransport {
     const config: AxiosRequestConfig = {
       ...ABSOLUTE,
       // Asked on every hop of a redirect: see `followsTo()`.
-      beforeRedirect: (hop) => {
+      beforeRedirect: (hop, _response, previous) => {
         const href: unknown = hop.href;
         if (typeof href === 'string') {
           const next = new URL(href);
-          if (followsTo(at ?? new URL(this.address(request.url)), next)) {
+          // The request's address as it went out, its `params` included.
+          const requested = new URL(
+            axios.getUri({
+              ...ABSOLUTE,
+              url: this.address(request.url),
+              ...(request.params !== undefined
+                ? { params: request.params }
+                : {}),
+            }),
+          );
+          // A hop that names another client than the request — changed,
+          // added or removed — would land in another logon: not followed.
+          if (!sameClients(requested, next)) {
+            elsewhere = new Error(REDIRECTED_TO_ANOTHER_CLIENT);
+            throw elsewhere;
+          }
+          if (followsTo(at ?? requested, next)) {
             at = next;
+            const hopHeaders: unknown = hop.headers;
+            if (typeof hopHeaders === 'object' && hopHeaders !== null) {
+              // What the hop before sent, as follow-redirects reports it.
+              carryOnHop(hopHeaders, previous.headers);
+            }
             return;
           }
         }

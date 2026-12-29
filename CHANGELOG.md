@@ -7,6 +7,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [25.3.0] - 2026-12-29
+
+### Added
+
+- **`http` option of `createConnection`**: `{ logWire?, maxLoggedBodyChars? }`
+  for the HTTP wires, beside `rfc`; the HTTP transports take the same two
+  fields in their options object. They govern the refusal preview only (see
+  Changed).
+- **`IWireBodyLogOptions`**, exported: the type of those two fields.
+- **`loggedBodyChars()`**: optional on `IAdtTransport` — how many characters
+  of a body a log line about a request on the wire may carry (`0` for none);
+  a wire without it keeps 200. `RfcTransport` and the HTTP transports answer
+  it.
+
+### Security
+
+- **axios `^1.23.0`** (was `^1.16.0`): 1.20.0 carries GHSA-6746-99mh-37fc and
+  GHSA-26pv-57r2-4g6r (an `allowAbsoluteUrls` bypass with a slash-only
+  `baseURL`). axios 1.22 and later also take `Authorization` and `Cookie` off a
+  redirect hop that changes the origin; a hop the HTTP wire follows — the same
+  host name or a subdomain of it, the port setting unchanged, `http` up to
+  `https` ([25.2.3](#2523---2026-12-19)) — still carries the `Authorization`
+  and `Cookie` the hop before it sent, as they went on the wire (one value per
+  name), and nothing the first hop did not send: a credential in the URL's
+  userinfo still reaches only a same-origin hop. Every other hop is refused as
+  before.
+- **A redirect that changes the request's `sap-client` is not followed.** A hop
+  whose `sap-client` query parameter (any case, `sap-client[]` too, the name
+  read decoded) differs from the request's (its query and `params`) — another
+  value, a second occurrence even of the same value, one added where the
+  request had none, or one removed — is refused before anything is sent to it ("The system answered
+  with a redirect that changes the sap-client of the request; the redirect was
+  not followed."). A hop that keeps it, or names none when the request named
+  none, is followed as before.
+
+### Changed
+
+- **Every log line of one exchange carries the request's ids, so an answer
+  pairs with its request exactly.** The RFC wire's lines read
+  `RFC[<connection-id>/<request-id>] → METHOD URI`, `… HEADERS:`, `… BODY (n chars):`,
+  `… ← status text (n bytes)`, `… RESPONSE BODY:` and `… call failed: <codeString>`
+  (were `RFC → …`, `RFC HEADERS:`, …, `RFC call failed:`); the connection's own
+  read `ADT[<connection-id>/<request-id>] Executing …`, `… Request succeeded with status N`,
+  `… Request failed: …`, and a `noLog` request's one quiet line
+  `ADT[<connection-id>/<request-id>] METHOD /path → STATUS (N bytes)` (or `→ no answer`;
+  was `METHOD /path → …`); so do the other lines about one request (the
+  upfront CSRF fetch that failed, the CSRF retry, a network error, a late
+  answer fenced, `Session lost` when a request's answer showed it). The ids
+  are the `sap-adt-connection-id` and `sap-adt-request-id` each attempt was
+  sent with — the credential provider's writing included; over RFC, the
+  header fields serialised into the call — `-` for one it does not carry. In
+  a value `\`, `/`, `]`, `,` and a lone `-` are escaped, and a line break or a
+  lone surrogate is `\xNN` / `\uNNNN`, so the prefix reads back
+  unambiguously. The lines of the upfront CSRF fetch, a session it finds
+  replaced included, carry the ids the request will be built with, before any
+  credential writes.
+- **One record is one line:** the RFC wire's URI, status text and body
+  previews are written with the same escapes (a backslash `\\`, a line break
+  `\xNN` / `\uNNNN`), so a multi-line body no longer leaves untagged
+  continuation lines; the `HEADERS` line stays JSON; the `Executing` line's
+  method and URL are escaped too. The preview of a refusal's body in the
+  fields of `Request failed` (`data`) is escaped the same way and follows the
+  wire's body limit: over RFC none without `logWire`, at most
+  `maxLoggedBodyChars` (and 200) characters of what is logged — escaped
+  first, then cut, never inside an escape. Optional `loggedBodyChars()` on
+  `IAdtTransport` says a wire's limit. Nothing sent to SAP changes. A log
+  matcher on the old
+  prefixes must allow the bracket. See
+  [README — Pairing a request with its answer in the log](README.md#pairing-a-request-with-its-answer-in-the-log).
+- **The HTTP wires' refusal preview follows the same body setting as RFC.**
+  `OnPremHttpTransport`, `LegacyOnPremHttpTransport` and `CloudHttpTransport`
+  take `logWire` and `maxLoggedBodyChars` in their options object
+  (`createConnection`: `http: { logWire, maxLoggedBodyChars }`, the type
+  `IWireBodyLogOptions`) and answer `loggedBodyChars()`. The preview of a
+  refusal's body in `Request failed` (`data`) is then none without `logWire`
+  or with a limit of `0`, else at most `maxLoggedBodyChars` (default 2000) and
+  200 characters of what is logged, on one line: escaped first, then cut,
+  never inside an escape. **A wire built without them no longer previews a
+  refusal's body**: pass `logWire: true` for the 200 characters as before. The
+  HTTP wires still write no body lines of their own.
+
 ## [25.2.3] - 2026-12-19
 
 ### Fixed
@@ -3272,7 +3353,8 @@ const connection = createAbapConnection(config, logger);
 - JWT token refresh now properly handles connection errors (401/403 during initial connect)
 - Permission errors (403 with "ExceptionResourceNoAccess") no longer trigger JWT refresh loops
 - Proper separation: base class handles HTTP/session, concrete classes handle auth-specific errors
-[Unreleased]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.3...HEAD
+[Unreleased]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.3.0...HEAD
+[25.3.0]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.3...v25.3.0
 [25.2.3]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.2...v25.2.3
 [25.2.2]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.1...v25.2.2
 [25.2.1]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.0...v25.2.1

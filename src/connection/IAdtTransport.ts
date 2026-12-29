@@ -213,6 +213,14 @@ export interface IAdtTransport {
   admitAddress?(url: string): void;
 
   /**
+   * How many characters of a body a log line about a request on this wire may
+   * carry: the connection's preview of a refusal's body is cut to it, `0`
+   * writing none. Optional: a wire without it keeps the connection's own
+   * preview of at most 200 characters.
+   */
+  loggedBodyChars?(): number;
+
+  /**
    * Issue one request.
    *
    * Throws for a status `validateStatus` does not admit, carrying `response`

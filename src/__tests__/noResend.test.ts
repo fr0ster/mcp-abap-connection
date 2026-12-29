@@ -28,6 +28,7 @@ import {
   refusalOf,
 } from '../connection/IAdtTransport.js';
 import { OnPremHttpTransport } from '../connection/OnPremHttpTransport.js';
+import { bareLine, decodedIds } from './helpers/exchangeLine.js';
 import { httpClientStub, type StubResponse } from './helpers/httpClientStub.js';
 import { stubProvider } from './helpers/stubProvider.js';
 import { holdsNoSession } from './helpers/transportStub.js';
@@ -424,8 +425,11 @@ describe('noResend', () => {
   for (const status of [401, 403] as const) {
     it(`a ${status} to the CSRF fetch with noLog too: SAP's refusal, no PUT, its status on the quiet line`, async () => {
       const lines: { message: string; meta: unknown }[] = [];
+      // The connection id each line's prefix names.
+      const prefixes: ReturnType<typeof decodedIds>[] = [];
       const record = (message: string, meta?: unknown) => {
-        lines.push({ message, meta });
+        lines.push({ message: bareLine(message), meta });
+        prefixes.push(decodedIds(message));
       };
       const logger = {
         info: record,
@@ -449,6 +453,7 @@ describe('noResend', () => {
         transport.adoptCsrfToken(null);
         sap.discovery.push({ status, body: 'refused BODY' });
         lines.length = 0;
+        prefixes.length = 0;
         await assert.rejects(
           connection.makeAdtRequest({
             ...write(true),
@@ -461,6 +466,14 @@ describe('noResend', () => {
           },
         );
         assert.deepStrictEqual(trace(), [['GET', DISCOVERY, status]]);
+        // The quiet line carries the request's prefix.
+        // The PUT was never sent: its request id is the one minted for it.
+        assert.strictEqual(prefixes.length, 1);
+        assert.deepStrictEqual(prefixes[0]?.connection, [
+          connection.getSessionId(),
+        ]);
+        assert.strictEqual(prefixes[0]?.request?.length, 1);
+        assert.match(prefixes[0]?.request?.[0] ?? '', /^[0-9a-f]{32}$/);
         const bytes = Buffer.byteLength('refused BODY');
         assert.deepStrictEqual(lines, [
           {
@@ -477,7 +490,7 @@ describe('noResend', () => {
   it('with noLog too, the resolved refusal of the fetch is the quiet line’s status', async () => {
     const lines: { message: string; meta: unknown }[] = [];
     const record = (message: string, meta?: unknown) => {
-      lines.push({ message, meta });
+      lines.push({ message: bareLine(message), meta });
     };
     const logger = { info: record, warn: record, error: record, debug: record };
     let fetches = 0;

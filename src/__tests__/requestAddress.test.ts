@@ -33,6 +33,7 @@ import {
 import { OnPremHttpTransport } from '../connection/OnPremHttpTransport.js';
 import { RfcTransport } from '../connection/RfcTransport.js';
 import type { ILogger } from '../logger.js';
+import { bareLine } from './helpers/exchangeLine.js';
 import { RFC_OK_ANSWER, standInFactory } from './helpers/rfcStandIn.js';
 import { type SapStub, startSapStub } from './helpers/sapStub.js';
 import { stubProvider } from './helpers/stubProvider.js';
@@ -40,6 +41,10 @@ import { stubProvider } from './helpers/stubProvider.js';
 const REFUSED = {
   message:
     'The address of the request is not on the system this connection is for; the request was not sent.',
+};
+const OTHER_CLIENT = {
+  message:
+    'The system answered with a redirect that changes the sap-client of the request; the redirect was not followed.',
 };
 const NOT_FOLLOWED = {
   message:
@@ -167,7 +172,7 @@ describe('an address on another origin', () => {
   it('writes the one quiet line of a noLog request', async () => {
     const lines: string[] = [];
     const keep = (line: string) => {
-      lines.push(line);
+      lines.push(bareLine(line));
     };
     const { connection } = onPrem({
       info: keep,
@@ -260,6 +265,93 @@ describe('a redirect', () => {
     status,
     headers: { location },
   });
+
+  /** A request to `PATH` (its query `asked`, or `params`) redirected to `location`. */
+  async function redirectedOnce(
+    asked: { query?: string; params?: Record<string, string> },
+    location: string,
+  ) {
+    const { connection } = onPrem();
+    await connection.connect();
+    own.work(PATH, [to(location, 307)]);
+    const sent = connection.makeAdtRequest({
+      method: 'GET',
+      url: `${PATH}${asked.query ?? ''}`,
+      ...(asked.params !== undefined ? { params: asked.params } : {}),
+      timeout: 0,
+    });
+    return { connection, sent };
+  }
+
+  for (const [name, asked, location] of [
+    [
+      'a relative Location that changes it',
+      { query: '?sap-client=100' },
+      '/second?sap-client=200',
+    ],
+    [
+      'a second occurrence of the same value',
+      { query: '?sap-client=100' },
+      '/second?sap-client=100&sap-client=100',
+    ],
+    [
+      'an encoded name where the request named none',
+      {},
+      '/second?sap%2Dclient=100',
+    ],
+    [
+      'one moved into the fragment, which is never sent',
+      { query: '?sap-client=100' },
+      '/second#sap-client=100',
+    ],
+    [
+      'one the request gave through params, removed',
+      { params: { 'sap-client': '100' } },
+      '/second',
+    ],
+    [
+      'one the request gave through params, changed',
+      { params: { 'sap-client': '100' } },
+      '/second?sap-client=200',
+    ],
+  ] as const) {
+    it(`that changes the sap-client is not followed: ${name}`, async () => {
+      const { connection, sent } = await redirectedOnce(asked, location);
+
+      await assert.rejects(sent, OTHER_CLIENT);
+
+      assert.strictEqual(own.sentTo(PATH).length, 1);
+      assert.deepStrictEqual(own.sentTo('/second'), []);
+      await connection.disconnect();
+    });
+  }
+
+  for (const [name, asked, location] of [
+    [
+      'a relative Location that keeps it',
+      { query: '?sap-client=100' },
+      '/second?sap-client=100',
+    ],
+    [
+      'one the request gave through params, kept',
+      { params: { 'sap-client': '100' } },
+      '/second?sap-client=100',
+    ],
+    [
+      'a fragment that looks like one, where the request named none',
+      {},
+      '/second#?sap-client=200',
+    ],
+  ] as const) {
+    it(`that keeps the sap-client is followed: ${name}`, async () => {
+      const { connection, sent } = await redirectedOnce(asked, location);
+
+      assert.strictEqual((await sent).status, 200);
+
+      assert.strictEqual(own.sentTo('/second').length, 1);
+      await connection.disconnect();
+    });
+  }
 
   it('to another origin is not followed, on the first hop', async () => {
     const { connection } = onPrem();
@@ -463,13 +555,20 @@ describe('a redirect between the addresses of a landscape', () => {
     to: string,
     status: number,
     back?: string,
+    /** Where the redirect sends a request to, by the path and query it had. */
+    target: (url: string) => string = (url) => url,
   ) {
     const first: string[] = [];
+    /** The headers of each request the redirecting system got. */
+    const firstHeaders: IncomingHttpHeaders[] = [];
     const second: { method: string; headers: IncomingHttpHeaders }[] = [];
     const redirecting = (req: IncomingMessage, res: ServerResponse) => {
       first.push(req.url ?? '');
+      firstHeaders.push(req.headers);
       req.resume();
-      res.writeHead(status, { location: `${to}${req.url}` }).end();
+      res
+        .writeHead(status, { location: `${to}${target(req.url ?? '')}` })
+        .end();
     };
     const answering = (req: IncomingMessage, res: ServerResponse) => {
       second.push({ method: req.method ?? '', headers: req.headers });
@@ -524,7 +623,7 @@ describe('a redirect between the addresses of a landscape', () => {
       }),
       null,
     );
-    return { connection, first, second };
+    return { connection, first, firstHeaders, second };
   }
 
   for (const [name, from, to] of [
@@ -539,7 +638,11 @@ describe('a redirect between the addresses of a landscape', () => {
     ],
   ] as const) {
     it(`is followed with the credential and the session: ${name}`, async () => {
-      const { connection, second } = await landscape(from, to, 307);
+      const { connection, firstHeaders, second } = await landscape(
+        from,
+        to,
+        307,
+      );
       await connection.connect();
 
       const answer = await connection.makeAdtRequest({
@@ -554,10 +657,125 @@ describe('a redirect between the addresses of a landscape', () => {
       assert.strictEqual(sent?.method, 'POST');
       assert.strictEqual(sent?.headers.authorization, 'Stub 0');
       assert.strictEqual(sent?.headers['x-csrf-token'], 'TOKEN');
-      assert.ok(sent?.headers.cookie?.includes('SAP_SESSIONID_STUB_100=S1'));
+      // Exactly the cookies the first hop sent: the session and the client,
+      // nothing added.
+      const cookies =
+        'SAP_SESSIONID_STUB_100=S1; sap-usercontext=sap-client=100';
+      assert.strictEqual(
+        firstHeaders[firstHeaders.length - 1]?.cookie,
+        cookies,
+      );
+      assert.strictEqual(sent?.headers.cookie, cookies);
       await connection.disconnect();
     });
   }
+
+  for (const [name, asked, redirected] of [
+    ['changed', '?sap-client=100', '?sap-client=200'],
+    ['added where the request had none', '', '?sap-client=100'],
+    ['removed', '?sap-client=100', ''],
+    ['changed in its list form', '?sap-client=100', '?SAP-Client[]=200'],
+  ] as const) {
+    it(`is not followed when the hop's sap-client is ${name}`, async () => {
+      const { connection, first, second } = await landscape(
+        'http://sap.test',
+        'http://app.sap.test',
+        307,
+        undefined,
+        (url) =>
+          url.startsWith(PATH) ? `${url.split('?')[0]}${redirected}` : url,
+      );
+      await connection.connect();
+      const before = second.length;
+
+      await assert.rejects(
+        connection.makeAdtRequest({
+          method: 'GET',
+          url: `${PATH}${asked}`,
+          timeout: 0,
+        }),
+        OTHER_CLIENT,
+      );
+
+      assert.strictEqual(first[first.length - 1], `${PATH}${asked}`);
+      assert.strictEqual(second.length, before);
+      await connection.disconnect();
+    });
+  }
+
+  it("is followed when the hop keeps the request's sap-client", async () => {
+    const { connection, second } = await landscape(
+      'http://sap.test',
+      'http://app.sap.test',
+      307,
+    );
+    await connection.connect();
+
+    const answer = await connection.makeAdtRequest({
+      method: 'GET',
+      url: `${PATH}?sap-client=100`,
+      timeout: 0,
+    });
+
+    assert.strictEqual(answer.status, 200);
+    assert.ok(second.some((hop) => hop.method === 'GET'));
+    await connection.disconnect();
+  });
+
+  it('carries the credential the first hop sent, not the first spelling the request held', async () => {
+    const { connection, firstHeaders, second } = await landscape(
+      'http://sap.test',
+      'http://app.sap.test',
+      307,
+    );
+    await connection.connect();
+
+    // The caller's `authorization` and the provider's `Authorization`: the
+    // client sends one of them, and the hop must carry that one.
+    await connection.makeAdtRequest({
+      method: 'POST',
+      url: PATH,
+      timeout: 0,
+      data: '<x/>',
+      headers: { authorization: 'caller' },
+    });
+
+    const sentFirst = firstHeaders[firstHeaders.length - 1]?.authorization;
+    assert.ok(sentFirst !== undefined);
+    assert.strictEqual(
+      second[second.length - 1]?.headers.authorization,
+      sentFirst,
+    );
+    await connection.disconnect();
+  });
+
+  it("carries no credential the first hop did not send as a header: the URL's userinfo", async () => {
+    // axios sends the userinfo as Basic, takes the request's Authorization
+    // off, and restores the Basic on a same-origin hop only.
+    const { connection, firstHeaders, second } = await landscape(
+      'http://user:secret@sap.test',
+      'http://app.sap.test',
+      307,
+    );
+    await connection.connect();
+
+    await connection.makeAdtRequest({
+      method: 'POST',
+      url: PATH,
+      timeout: 0,
+      data: '<x/>',
+    });
+
+    assert.strictEqual(
+      firstHeaders[firstHeaders.length - 1]?.authorization,
+      `Basic ${Buffer.from('user:secret').toString('base64')}`,
+    );
+    assert.strictEqual(
+      second[second.length - 1]?.headers.authorization,
+      undefined,
+    );
+    await connection.disconnect();
+  });
 
   for (const [name, from, to] of [
     ['https to http', 'https://sap.test', 'http://sap.test'],

@@ -64,7 +64,7 @@ function breaksLines(code: number): boolean {
  * escape — `\xNN` up to U+00FF, `\uNNNN` beyond: neither a path nor a method
  * can split the quiet line into two, or forge a second one. Plain string code.
  */
-function escapedControls(text: string): string {
+export function escapedControls(text: string): string {
   let out = '';
   for (const char of text) {
     const code = char.codePointAt(0) ?? 0;

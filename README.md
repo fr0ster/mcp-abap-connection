@@ -345,10 +345,30 @@ configured origin — the same scheme, host and port. Over RFC it is a path.
 Anything else is refused before the credential is asked or anything is sent,
 and the session stays.
 
-A redirect is followed to the same host name or a subdomain of it, with the port
-setting unchanged, from `http` to `https` too. A redirect to another host or
-port, or from `https` to `http`, is not followed, so configure the address the
+A redirect is followed hop by hop, each hop checked against the address of the
+hop just before it (the request's own address for the first): it is followed
+when it goes to the same host name or a subdomain of it, on the same port —
+the same port number, or both left to their scheme, so the step from `http` on
+its default port to `https` on its default port moves from 80 to 443 — and
+keeps the scheme or goes from `http` to `https`. A redirect to another host, a
+parent domain or another port, or from `https` to `http`, is not followed: the
+request fails before anything is sent there, so configure the address the
 system answers at — the application server's, not the message server's.
+
+A redirect whose `sap-client` query parameter (in any case, its list form
+`sap-client[]` too, a name read decoded, so `sap%2Dclient` counts) differs from
+the request's — its query and its `params` — in its values, their order or
+their count — another value, a second occurrence even of the same value, one set where
+the request had none, or one removed — is not followed either, and nothing is
+sent to it: another client is another logon. A hop that keeps the request's
+`sap-client`, or names none when the request named none, is followed as above.
+
+A followed hop carries the `Authorization` and `Cookie` headers the hop before
+it sent — so, hop after hop, what the first one sent — exactly as they went on
+the wire: one value per name, whatever spelling the request held. A header the
+first hop did not send is not added. A credential in the configured URL's
+userinfo is sent by the HTTP client as Basic, and on a redirect only to the same
+origin (scheme, host and port).
 
 The cloud logoff goes to the link the system publishes in its session document;
 when it publishes none, or an `http` one on a system reached over `https`, the
@@ -406,13 +426,17 @@ const source = await connection.makeAdtRequest({
   run when a resend would start: SAP refuses a bad CSRF token before any ADT
   resource handler runs, but the recovery also resends on any answer whose text
   holds `CSRF token`, which a handler's own `500` may carry after it ran.
-- **`noLog: true`** — no line holds the request's query, headers or body, or the
+- **`noLog: true`** — no line holds the request's query or body, any of its
+  headers but the two ids of the line's prefix (`sap-adt-connection-id`,
+  `sap-adt-request-id`: "Pairing a request with its answer in the log"), or the
   answer's headers, status text or body: not the connection's request and
   refusal lines (no preview), not the CSRF-fetch and fence lines, not the HTTP
   wire's resend and application-server lines, not the RFC wire's URI, `logWire`
   headers and bodies, status text, conversation and cleanup lines. Exactly one
-  line is written per request, by the connection: `METHOD /path → STATUS (N
-  bytes)` for its answer or refusal — or `METHOD /path → no answer` — with the
+  line is written per request, by the connection: `ADT[<connection-id>/<request-id>]
+  METHOD /path → STATUS (N bytes)` for its answer or refusal — or
+  `ADT[<connection-id>/<request-id>] METHOD /path → no answer` (the prefix: "Pairing
+  a request with its answer in the log") — with the
   fields `{ method, path, status, bytes }` — whatever path the request takes: a
   CSRF fetch that ends it before it is sent, a recovery, a session the answer
   shows lost (the loss reaches you as the error's `sessionLost` /
@@ -575,7 +599,8 @@ alone does not reach the system over HTTP; pass the same value to the
 transport, as above. `X-SAP-Client` is not sent: ABAP ignores it. A request
 cannot name another client: a `sap-client` header, query parameter, `params`
 entry or `sap-usercontext` cookie (in any case) that differs from the connection's — or names one when the connection was
-given none — is refused before anything is sent. Another client is another
+given none — is refused before anything is sent, and so is a redirect that
+changes the request's `sap-client` (see "Where a request goes"). Another client is another
 logon, with its own user, password, session and CSRF token, so it is another
 connection.
 
@@ -1082,6 +1107,85 @@ const connection = new AdtOnPremConnector(
 );
 ```
 
+#### Pairing a request with its answer in the log
+
+Every line about one request carries the same two ids — the connection id and
+the request id it is sent with (`sap-adt-connection-id`, `sap-adt-request-id`;
+the connection writes both on every request, a request id of the caller's own
+is kept) — in one fixed prefix, so an answer pairs with its request however
+many requests interleave:
+
+```text
+ADT[<connection-id>/<request-id>] Executing GET request to: /sap/bc/adt/…
+RFC[<connection-id>/<request-id>] → GET /sap/bc/adt/…
+RFC[<connection-id>/<request-id>] HEADERS: […]               (logWire)
+RFC[<connection-id>/<request-id>] BODY (<n> chars): …         (logWire, a body)
+RFC[<connection-id>/<request-id>] ← 200 OK (<n> bytes)
+RFC[<connection-id>/<request-id>] RESPONSE BODY: …            (logWire, a body)
+RFC[<connection-id>/<request-id>] call failed: <codeString>   (instead of the answer)
+ADT[<connection-id>/<request-id>] Request succeeded with status 200
+ADT[<connection-id>/<request-id>] Request failed: <facts>     (instead)
+```
+
+`ADT[…]` is the connection's own line, `RFC[…]` the RFC wire's. The other
+lines about one request carry the same prefix: a status read out of the
+exception XML, the upfront CSRF fetch that failed, the CSRF retry, a network
+error, a late answer fenced, the session lost by its answer. A `noLog`
+request's one quiet line carries it too —
+`ADT[<connection-id>/<request-id>] GET /path → 200 (N bytes)` — and the wire writes
+none. Lines that belong to no single request (a conversation opened or reset,
+a token obtained) carry none.
+
+**The ids are what SAP receives.** Each line's ids are read from the headers
+of the attempt it is about, as sent — the credential provider's writing
+included, so a provider that writes its own `sap-adt-request-id` is the one
+named; over RFC from the header fields serialised into the call. A resend (the
+CSRF recovery, a credential renewal) is authorized anew, so its lines carry
+the ids it was sent with — the same as the first attempt's unless the provider
+writes others. The
+lines of the upfront CSRF fetch (its failure, a session it finds replaced, the
+`noLog` line of a request it ends) come before anything of the request is
+sent: they carry the connection id and the request id the request will be
+built with, read once, before any credential writes. Nothing about what is
+sent changes: the request's headers are built where they always were, after
+the upfront CSRF fetch.
+
+**Reading the prefix back.** An id the request does not carry is `-` (a
+`RfcTransport` sent to directly, with no connection above it: `RFC[-/-]`). In a
+value, `\` is written `\\`, `/` `\/`, `]` `\]`, `,` `\,`, a value that is
+`-` alone `\-`, every code point that can break a line (C0, DEL, C1 with NEL,
+U+2028, U+2029) `\xNN` or `\uNNNN`, and a lone surrogate `\uNNNN` (UTF-8
+cannot carry one); a header named more than once gives its values in order,
+comma-separated. So the first unescaped `]` ends the prefix, the first
+unescaped `/` splits the two ids, and absent, empty and `-` read
+differently.
+
+**One record is one line.** In the message of the lines above, the parts that
+come from the request or the answer are written with the same escapes (`\` as
+`\\`, a line break as `\xNN` / `\uNNNN`): the method and URL of `Executing`,
+the method and URI of `→`, the status text of `←`, and the `BODY` and
+`RESPONSE BODY` previews — so a multi-line body is one line in the log and no
+continuation line goes untagged. The `HEADERS` line stays JSON, with DEL, C1
+and U+2028/U+2029 written `\uNNNN`. A URL's query is written as given, escaped
+but not redacted. The other words of a line are fixed, or facts (a status, a
+code); the quiet line's path and method are escaped as `noLog` describes. The
+fields a line is logged with (`url`, `method`, … beside the message) are the
+values as given, not escaped. A body's `(N chars)` counts the body, not its
+escaped preview.
+
+**Bodies.** The RFC wire's `BODY` and `RESPONSE BODY` lines need `logWire` and
+are cut at `maxLoggedBodyChars`. The preview of a refusal's body in the fields
+of `Request failed` (`data`, escaped as above) follows the wire's limit, which
+bounds the characters logged — the body is escaped first and then cut, never
+inside an escape, so the preview holds at most the limit and at most 200
+characters: over RFC none without `logWire`, and at most
+`maxLoggedBodyChars`, and over HTTP the same: the HTTP wires take `logWire` and
+`maxLoggedBodyChars` in their options object (`createConnection`:
+`http: { logWire, maxLoggedBodyChars }`), and preview none without `logWire` or
+with a limit of `0`. A wire of your own says its limit with `loggedBodyChars()`;
+one without it keeps the 200. The HTTP wires write no request or answer lines
+of their own; a request-logging wrapper is the consumer's.
+
 ## API Reference
 
 ### Types
@@ -1239,8 +1343,10 @@ body — which is how you see that a payload was mis-serialised before it reache
 `SADT_REST_RFC_ENDPOINT`. Credential header values are replaced with
 `[redacted]` and bodies are clipped at `maxLoggedBodyChars` (2000). The bodies
 themselves are not redacted, so read a captured log before pasting it into an
-issue. `HttpTransport` never logs bodies, so this is the one wire whose debug
-channel can be asked for the payload.
+issue. `HttpTransport` never logs bodies — its `logWire` and
+`maxLoggedBodyChars` govern only the preview of a refusal's body in
+`Request failed` — so this is the one wire whose debug channel can be asked for
+the payload.
 
 #### A request's language over RFC
 

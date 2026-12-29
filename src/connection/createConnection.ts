@@ -33,6 +33,7 @@ import type {
 import type { ILogger } from '../logger.js';
 import { AdtCloudConnector } from './AdtCloudConnector.js';
 import { AdtOnPremConnector } from './AdtOnPremConnector.js';
+import type { IWireBodyLogOptions } from './bodyLimit.js';
 import { CloudHttpTransport } from './CloudHttpTransport.js';
 import type { HttpClientFactory } from './HttpTransport.js';
 import { LegacyOnPremHttpTransport } from './LegacyOnPremHttpTransport.js';
@@ -80,6 +81,12 @@ interface HttpWireOptions {
    * logs on and opens a new session.
    */
   session?: string | undefined;
+  /**
+   * The HTTP wire's log options (`logWire`, `maxLoggedBodyChars`): how much
+   * of a refusal's body the connection's `Request failed` line previews. As
+   * over RFC: none without `logWire`.
+   */
+  http?: IWireBodyLogOptions | undefined;
 }
 
 export interface CloudHttpSpec<
@@ -156,11 +163,15 @@ function httpAddress(spec: HttpWireOptions): {
   client?: string;
   baseUrl: string;
   httpClient?: HttpClientFactory;
-} {
+} & IWireBodyLogOptions {
   return {
     client: spec.config.client,
     baseUrl: spec.config.url,
     ...(spec.httpClient !== undefined ? { httpClient: spec.httpClient } : {}),
+    ...(spec.http?.logWire !== undefined ? { logWire: spec.http.logWire } : {}),
+    ...(spec.http?.maxLoggedBodyChars !== undefined
+      ? { maxLoggedBodyChars: spec.http.maxLoggedBodyChars }
+      : {}),
   };
 }
 

@@ -18,6 +18,7 @@ import type { SapHttpConfig } from '../../config/sapConfig.js';
 import type { AdtOnPremConnector } from '../../connection/AdtOnPremConnector.js';
 import type { OnPremHttpTransport } from '../../connection/OnPremHttpTransport.js';
 import type { ILogger } from '../../logger.js';
+import { bareLine, decodedIds, idsOf } from '../helpers/exchangeLine.js';
 import { onPrem } from '../helpers/onPrem.js';
 
 interface Stub {
@@ -28,11 +29,14 @@ interface Stub {
   /** Body for that answer — a CSRF complaint or a dead-session message. */
   workBody: string;
   workHeaders: Record<string, string>;
+  /** The `sap-adt-request-id` of each /work request, in order. */
+  workRequestIds: string[];
   close(): Promise<void>;
 }
 
 async function startStub(): Promise<Stub> {
   const sessions: string[] = [];
+  const workRequestIds: string[] = [];
   const stub = {
     workStatus: 200,
     workBody: '',
@@ -51,6 +55,9 @@ async function startStub(): Promise<Stub> {
       res.end('<service/>');
       return;
     }
+    if (url.startsWith('/sap/bc/adt/work')) {
+      workRequestIds.push(String(req.headers['sap-adt-request-id']));
+    }
     res.writeHead(stub.workStatus, {
       'content-type': 'text/plain',
       ...stub.workHeaders,
@@ -64,6 +71,7 @@ async function startStub(): Promise<Stub> {
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
     sessions,
+    workRequestIds,
     get workStatus() {
       return stub.workStatus;
     },
@@ -136,7 +144,7 @@ describe('a request that settles after its session was replaced', () => {
     status: number,
     body: string,
     method = 'GET',
-    quiet?: { logger: ILogger; released: () => void },
+    quiet?: { logger: ILogger; released: () => void; noLog?: false },
   ) {
     const conn = onPrem(configFor(stub.baseUrl), quiet?.logger ?? null);
     await conn.connect();
@@ -144,11 +152,14 @@ describe('a request that settles after its session was replaced', () => {
     const release = holdWork(conn);
     const inFlight = conn
       .makeAdtRequest({
-        url: quiet ? '/sap/bc/adt/work?secret=QCANARY' : '/sap/bc/adt/work',
+        url:
+          quiet && quiet.noLog === undefined
+            ? '/sap/bc/adt/work?secret=QCANARY'
+            : '/sap/bc/adt/work',
         method,
         timeout: 5000,
         ...(method === 'GET' ? {} : { data: 'x' }),
-        ...(quiet ? { noLog: true } : {}),
+        ...(quiet && quiet.noLog === undefined ? { noLog: true } : {}),
       })
       .catch((e) => e);
 
@@ -169,9 +180,13 @@ describe('a request that settles after its session was replaced', () => {
 
   it('with noLog, a late successful answer writes the quiet line alone', async () => {
     const lines: { message: string; meta: unknown }[] = [];
+    // The connection id each line's prefix names.
+    const prefixes: ReturnType<typeof decodedIds>[] = [];
     let recording = false;
     const record = (message: string, meta?: unknown) => {
-      if (recording) lines.push({ message, meta });
+      if (!recording) return;
+      lines.push({ message: bareLine(message), meta });
+      prefixes.push(decodedIds(message));
     };
     const logger: ILogger = {
       info: record,
@@ -179,12 +194,19 @@ describe('a request that settles after its session was replaced', () => {
       error: record,
       debug: record,
     };
-    await staleRequest(200, 'late ACANARY', 'GET', {
+    const conn = await staleRequest(200, 'late ACANARY', 'GET', {
       logger,
       released: () => {
         recording = true;
       },
     });
+    // The ids the request was sent with.
+    assert.deepStrictEqual(prefixes, [
+      {
+        connection: [conn.getSessionId()],
+        request: [stub.workRequestIds[0]],
+      },
+    ]);
     const bytes = Buffer.byteLength('late ACANARY');
     assert.deepStrictEqual(lines, [
       {
@@ -196,9 +218,13 @@ describe('a request that settles after its session was replaced', () => {
 
   it('with noLog, the fenced request writes the quiet line alone', async () => {
     const lines: { message: string; meta: unknown }[] = [];
+    // The connection id each line's prefix names.
+    const prefixes: ReturnType<typeof decodedIds>[] = [];
     let recording = false;
     const record = (message: string, meta?: unknown) => {
-      if (recording) lines.push({ message, meta });
+      if (!recording) return;
+      lines.push({ message: bareLine(message), meta });
+      prefixes.push(decodedIds(message));
     };
     const logger: ILogger = {
       info: record,
@@ -206,12 +232,24 @@ describe('a request that settles after its session was replaced', () => {
       error: record,
       debug: record,
     };
-    await staleRequest(403, 'CSRF token validation failed ACANARY', 'PUT', {
-      logger,
-      released: () => {
-        recording = true;
+    const conn = await staleRequest(
+      403,
+      'CSRF token validation failed ACANARY',
+      'PUT',
+      {
+        logger,
+        released: () => {
+          recording = true;
+        },
       },
-    });
+    );
+    // The ids the request was sent with.
+    assert.deepStrictEqual(prefixes, [
+      {
+        connection: [conn.getSessionId()],
+        request: [stub.workRequestIds[0]],
+      },
+    ]);
     const bytes = Buffer.byteLength('CSRF token validation failed ACANARY');
     assert.deepStrictEqual(lines, [
       {
@@ -224,6 +262,38 @@ describe('a request that settles after its session was replaced', () => {
         },
       },
     ]);
+  });
+
+  it('a late answer is fenced on a line with the ids of its request', async () => {
+    const lines: string[] = [];
+    let recording = false;
+    const record = (message: string) => {
+      lines.push(message);
+    };
+    const logger: ILogger = {
+      info: record,
+      warn: record,
+      error: record,
+      debug: (message: string) => {
+        if (recording || message.includes('Executing GET')) record(message);
+      },
+    };
+    await staleRequest(200, 'late', 'GET', {
+      logger,
+      released: () => {
+        recording = true;
+      },
+      noLog: false,
+    });
+    const executing = lines.find((line) =>
+      bareLine(line).startsWith('Executing GET request to: /sap/bc/adt/work'),
+    );
+    const fenced = lines.find((line) =>
+      bareLine(line).startsWith('Ignoring a response from a previous session'),
+    );
+    assert.ok(executing !== undefined, JSON.stringify(lines));
+    assert.ok(fenced !== undefined, JSON.stringify(lines));
+    assert.strictEqual(idsOf(fenced), idsOf(executing));
   });
 
   // The identity comparison cannot see this one: the cookie is unchanged, so

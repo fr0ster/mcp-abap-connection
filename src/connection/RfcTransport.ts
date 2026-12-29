@@ -62,6 +62,8 @@ import type {
 import type { AuthOutcome, ILogonTarget } from '@mcp-abap-adt/interfaces-auth';
 import type { ILogger } from '../logger.js';
 import { WireLogonError, WireSessionLostError } from './authErrors.js';
+import { bodyCeiling, loggedBodyChars } from './bodyLimit.js';
+import { exchangeIds, jsonOneLine, oneLine } from './exchangeIds.js';
 import { rfcErrorOf } from './failureFacts.js';
 import type {
   IAdtEstablishContext,
@@ -405,13 +407,6 @@ function redactHeaders(
   );
 }
 
-/**
- * How much of a body a log line carries before it is cut. An ADT payload is
- * an ABAP source or a repository listing: whole ones are megabytes, and a log
- * sink handed a single line that size is a problem of its own.
- */
-const DEFAULT_MAX_LOGGED_BODY_CHARS = 2000;
-
 function clip(text: string, max: number): string {
   return text.length <= max
     ? text
@@ -576,17 +571,20 @@ export class RfcTransport implements IOnPremTransport {
 
   /** Cut a body down to what a log line may carry. */
   private clipped(text: string): string {
-    const asked =
-      this.options.maxLoggedBodyChars ?? DEFAULT_MAX_LOGGED_BODY_CHARS;
-    // A nonsense ceiling is a typo in a debug option, and a debug option is
-    // not worth failing a connection over — but it is worth not honouring. A
-    // negative one reaches `slice(0, -n)`, which drops the END of the body
-    // while the line still says the rest was merely clipped: a log that lies
-    // about what it cut is worse than one that cut too much. `NaN` compares
-    // false against every bound, so the test is for the good case.
-    const ceiling =
-      asked >= 0 ? Math.floor(asked) : DEFAULT_MAX_LOGGED_BODY_CHARS;
-    return clip(text, ceiling);
+    return clip(text, this.bodyCeiling());
+  }
+
+  /**
+   * A body reaches a log line only with `logWire`, and then at most
+   * `maxLoggedBodyChars` of it — the connection's refusal preview included.
+   */
+  loggedBodyChars(): number {
+    return loggedBodyChars(this.options);
+  }
+
+  /** `maxLoggedBodyChars`, a nonsense value read as the default. */
+  private bodyCeiling(): number {
+    return bodyCeiling(this.options.maxLoggedBodyChars);
   }
 
   async open(context?: IAdtSessionContext): Promise<void> {
@@ -1062,7 +1060,14 @@ export class RfcTransport implements IOnPremTransport {
     // `noLog`: nothing before the answer, and nothing of the request at all —
     // its one line is the quiet one below, once there is a status.
     const noLog = request.noLog === true;
-    if (!noLog) this.logger?.debug(`RFC → ${method} ${uri}`);
+    // Every line of this exchange carries the same `RFC[<connection-id>/<request-id>]`,
+    // so an answer pairs with its request however many calls interleave —
+    // read from the header fields serialised into the call, so it says what
+    // SAP receives. Every value from the request or the answer on a line is
+    // `oneLine`'s: a record is one line.
+    const tag = `RFC[${exchangeIds(headerFields.map((field) => [field.NAME, field.VALUE] as const))}]`;
+    if (!noLog)
+      this.logger?.debug(`${tag} → ${oneLine(method)} ${oneLine(uri)}`);
     // `RFC → METHOD URI` alone was not enough to debug a body that goes
     // missing or gets mis-serialised on the way to `SADT_REST_RFC_ENDPOINT`
     // (found chasing a `superPackage` that disappeared before it reached
@@ -1071,12 +1076,12 @@ export class RfcTransport implements IOnPremTransport {
     // safe to paste into an issue and small enough to want to.
     if (this.logger && this.options.logWire && !noLog) {
       this.logger.debug(
-        `RFC HEADERS: ${JSON.stringify(redactHeaders(headerFields))}`,
+        `${tag} HEADERS: ${jsonOneLine(JSON.stringify(redactHeaders(headerFields)))}`,
       );
       // A GET has no body, and `RFC BODY (0 chars):` says nothing.
       if (body) {
         this.logger.debug(
-          `RFC BODY (${body.length} chars): ${this.clipped(body)}`,
+          `${tag} BODY (${body.length} chars): ${oneLine(this.clipped(body))}`,
         );
       }
     }
@@ -1141,7 +1146,7 @@ export class RfcTransport implements IOnPremTransport {
       const text = `RFC call to SADT_REST_RFC_ENDPOINT failed: ${words}`;
       try {
         // `noLog`: the request's one line is the connection's.
-        if (!noLog) this.logger?.error(`RFC call failed: ${words}`);
+        if (!noLog) this.logger?.error(`${tag} call failed: ${words}`);
       } catch {
         // A broken logger must not replace the call's failure.
       }
@@ -1187,7 +1192,7 @@ export class RfcTransport implements IOnPremTransport {
       statusText = detected.text;
       if (!noLog) {
         this.logger?.debug(
-          `RFC: STATUS_LINE empty, read ${status} out of the exception XML`,
+          `${tag} STATUS_LINE empty, read ${status} out of the exception XML`,
         );
       }
     }
@@ -1199,13 +1204,13 @@ export class RfcTransport implements IOnPremTransport {
     // `noLog`: the request's one line is the connection's quiet one.
     if (!noLog) {
       this.logger?.debug(
-        `RFC ← ${status} ${statusText} (${data.length} bytes)`,
+        `${tag} ← ${status} ${oneLine(statusText)} (${data.length} bytes)`,
       );
     }
     // The line above already carries the size, so an empty body needs no line
     // of its own.
     if (this.logger && this.options.logWire && data && !noLog) {
-      this.logger.debug(`RFC RESPONSE BODY: ${this.clipped(data)}`);
+      this.logger.debug(`${tag} RESPONSE BODY: ${oneLine(this.clipped(data))}`);
     }
 
     const response: IAdtTransportResponse = {
