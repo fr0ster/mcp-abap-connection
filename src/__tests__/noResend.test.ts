@@ -28,6 +28,7 @@ import {
   refusalOf,
 } from '../connection/IAdtTransport.js';
 import { OnPremHttpTransport } from '../connection/OnPremHttpTransport.js';
+import { bareLine } from './helpers/exchangeLine.js';
 import { httpClientStub, type StubResponse } from './helpers/httpClientStub.js';
 import { stubProvider } from './helpers/stubProvider.js';
 import { holdsNoSession } from './helpers/transportStub.js';
@@ -425,7 +426,7 @@ describe('noResend', () => {
     it(`a ${status} to the CSRF fetch with noLog too: SAP's refusal, no PUT, its status on the quiet line`, async () => {
       const lines: { message: string; meta: unknown }[] = [];
       const record = (message: string, meta?: unknown) => {
-        lines.push({ message, meta });
+        lines.push({ message: bareLine(message), meta });
       };
       const logger = {
         info: record,
@@ -477,7 +478,7 @@ describe('noResend', () => {
   it('with noLog too, the resolved refusal of the fetch is the quiet line’s status', async () => {
     const lines: { message: string; meta: unknown }[] = [];
     const record = (message: string, meta?: unknown) => {
-      lines.push({ message, meta });
+      lines.push({ message: bareLine(message), meta });
     };
     const logger = { info: record, warn: record, error: record, debug: record };
     let fetches = 0;

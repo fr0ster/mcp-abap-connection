@@ -33,6 +33,7 @@ import {
 import { OnPremHttpTransport } from '../connection/OnPremHttpTransport.js';
 import { RfcTransport } from '../connection/RfcTransport.js';
 import type { ILogger } from '../logger.js';
+import { bareLine } from './helpers/exchangeLine.js';
 import { RFC_OK_ANSWER, standInFactory } from './helpers/rfcStandIn.js';
 import { type SapStub, startSapStub } from './helpers/sapStub.js';
 import { stubProvider } from './helpers/stubProvider.js';
@@ -167,7 +168,7 @@ describe('an address on another origin', () => {
   it('writes the one quiet line of a noLog request', async () => {
     const lines: string[] = [];
     const keep = (line: string) => {
-      lines.push(line);
+      lines.push(bareLine(line));
     };
     const { connection } = onPrem({
       info: keep,

@@ -30,6 +30,7 @@ import {
   RfcTransport,
 } from '../connection/RfcTransport.js';
 import type { ILogger } from '../logger.js';
+import { bareLine } from './helpers/exchangeLine.js';
 
 const PATH = '/sap/bc/adt/abapgit/repos';
 const CANARIES = [
@@ -60,7 +61,7 @@ function recorder(): { logger: ILogger; entries: Entry[] } {
   const at =
     (level: string) =>
     (message: string, meta?: unknown): void => {
-      entries.push({ level, message, meta });
+      entries.push({ level, message: bareLine(message), meta });
     };
   return {
     entries,

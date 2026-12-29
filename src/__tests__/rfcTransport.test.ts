@@ -323,7 +323,7 @@ describe('the RFC wire log', () => {
       data: 'source',
     });
 
-    const headers = lineStartingWith(lines, 'RFC HEADERS:');
+    const headers = lineStartingWith(lines, 'RFC[-/-] HEADERS:');
     assert.notStrictEqual(headers, undefined);
     if (headers === undefined) return;
     assert.ok(!headers.includes('ZGV2ZWxvcGVyOnNlY3JldA=='));
@@ -351,14 +351,14 @@ describe('the RFC wire log', () => {
     });
 
     // `ILogger` has no level predicate, so this is the only opt-in there is.
-    assert.strictEqual(lineStartingWith(lines, 'RFC HEADERS:'), undefined);
-    assert.strictEqual(lineStartingWith(lines, 'RFC BODY'), undefined);
+    assert.strictEqual(lineStartingWith(lines, 'RFC[-/-] HEADERS:'), undefined);
+    assert.strictEqual(lineStartingWith(lines, 'RFC[-/-] BODY'), undefined);
     assert.strictEqual(
-      lineStartingWith(lines, 'RFC RESPONSE BODY:'),
+      lineStartingWith(lines, 'RFC[-/-] RESPONSE BODY:'),
       undefined,
     );
     // What was already there stays there.
-    assert.ok(lines.includes('RFC → POST /sap/bc/adt/oo/classes/ZCL_X'));
+    assert.ok(lines.includes('RFC[-/-] → POST /sap/bc/adt/oo/classes/ZCL_X'));
   });
 
   it('clips a body to the ceiling rather than emitting megabytes', async () => {
@@ -383,12 +383,12 @@ describe('the RFC wire log', () => {
 
     // The full size is still stated; only the bytes are cut.
     assert.strictEqual(
-      lineStartingWith(lines, 'RFC BODY'),
-      `RFC BODY (5000 chars): ${'x'.repeat(10)}… (+4990 more chars)`,
+      lineStartingWith(lines, 'RFC[-/-] BODY'),
+      `RFC[-/-] BODY (5000 chars): ${'x'.repeat(10)}… (+4990 more chars)`,
     );
     assert.strictEqual(
-      lineStartingWith(lines, 'RFC RESPONSE BODY:'),
-      `RFC RESPONSE BODY: ${'x'.repeat(10)}… (+4990 more chars)`,
+      lineStartingWith(lines, 'RFC[-/-] RESPONSE BODY:'),
+      `RFC[-/-] RESPONSE BODY: ${'x'.repeat(10)}… (+4990 more chars)`,
     );
   });
 
@@ -410,8 +410,8 @@ describe('the RFC wire log', () => {
     });
 
     assert.strictEqual(
-      lineStartingWith(lines, 'RFC BODY'),
-      `RFC BODY (2500 chars): ${'x'.repeat(2000)}… (+500 more chars)`,
+      lineStartingWith(lines, 'RFC[-/-] BODY'),
+      `RFC[-/-] BODY (2500 chars): ${'x'.repeat(2000)}… (+500 more chars)`,
     );
   });
 
@@ -430,8 +430,8 @@ describe('the RFC wire log', () => {
     });
 
     assert.strictEqual(
-      lineStartingWith(lines, 'RFC BODY'),
-      `RFC BODY (2500 chars): ${big}`,
+      lineStartingWith(lines, 'RFC[-/-] BODY'),
+      `RFC[-/-] BODY (2500 chars): ${big}`,
     );
   });
 
@@ -441,7 +441,10 @@ describe('the RFC wire log', () => {
 
     await transport.send({ method: 'GET', url: '/sap/bc/adt/discovery' });
 
-    assert.strictEqual(lineStartingWith(lines, 'RFC BODY'), undefined);
-    assert.notStrictEqual(lineStartingWith(lines, 'RFC HEADERS:'), undefined);
+    assert.strictEqual(lineStartingWith(lines, 'RFC[-/-] BODY'), undefined);
+    assert.notStrictEqual(
+      lineStartingWith(lines, 'RFC[-/-] HEADERS:'),
+      undefined,
+    );
   });
 });

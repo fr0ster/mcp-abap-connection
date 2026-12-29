@@ -70,7 +70,7 @@ function conversation(): IRfcConversation {
   };
 }
 
-/** The `RFC HEADERS:` line a request with `name: value` produces. */
+/** The `RFC[-/-] HEADERS:` line a request with `name: value` produces. */
 async function headersLine(name: string, value: string): Promise<string> {
   const lines: string[] = [];
   const logger: ILogger = {
@@ -90,7 +90,7 @@ async function headersLine(name: string, value: string): Promise<string> {
     url: '/sap/bc/adt/discovery',
     headers: { [name]: value },
   });
-  const line = lines.find((each) => each.startsWith('RFC HEADERS:'));
+  const line = lines.find((each) => each.startsWith('RFC[-/-] HEADERS:'));
   assert.notStrictEqual(line, undefined);
   return line ?? '';
 }

@@ -31,6 +31,7 @@ import {
 import { CSRF_ERROR_MESSAGES } from './csrfConfig.js';
 import * as csrfRetry from './csrfRetry.js';
 import { carryExact, toCallerView } from './exactText.js';
+import { exchangeIds } from './exchangeIds.js';
 import { asArrived, factWords, failureCopy } from './failureFacts.js';
 import {
   type IAdtSessionContext,
@@ -1484,34 +1485,6 @@ abstract class AbstractAbapConnection
     // refusal anywhere in the same request is the verdict.
     const renewal: CredentialRenewal = { spent: false };
 
-    try {
-      // Whether the request may go there at all, before anything is done for
-      // it: no credential is asked and no token fetched for an address the
-      // wire does not send to.
-      this.transport.admitAddress?.(requestUrl);
-
-      // Get the wire ready for a mutation before sending it. A failure of the
-      // exchange itself does not stop the request — the CSRF recovery below
-      // handles a token that is missing — but a refused credential does.
-      if (mutation && !this.transport.csrfToken()) {
-        await this.readyWireUpfront(renewal, lease, flagsOf(options));
-      }
-    } catch (error) {
-      // `noLog`: a request that ends before it is sent still writes its
-      // one quiet line — the fetch's answer is the request's.
-      if (options.noLog) {
-        this.logQuietly(() => {
-          const quiet = quietLine(
-            normalizedMethod,
-            endpoint,
-            refusalOf(error) ?? undefined,
-          );
-          this.logger?.error(quiet.line, quiet.facts);
-        });
-      }
-      throw error;
-    }
-
     // The request's own headers: everything but the credential's, which is
     // written fresh onto a copy of these for every attempt (`authorizedFrom`).
     const requestHeaders: Record<string, string> = {};
@@ -1554,6 +1527,39 @@ abstract class AbstractAbapConnection
       !hasHeader(requestHeaders, 'x-sap-adt-profiling')
     ) {
       requestHeaders['X-sap-adt-profiling'] = this.profilingRequest;
+    }
+
+    // Every line of this request — the `noLog` quiet one too — carries `ADT[<connection-id>/<request-id>]`,
+    // the ids its headers carry — the same pair as the wire's lines — so the
+    // answer pairs with the request however many requests interleave.
+    const tag = `ADT[${exchangeIds(requestHeaders)}]`;
+
+    try {
+      // Whether the request may go there at all, before anything is done for
+      // it: no credential is asked and no token fetched for an address the
+      // wire does not send to.
+      this.transport.admitAddress?.(requestUrl);
+
+      // Get the wire ready for a mutation before sending it. A failure of the
+      // exchange itself does not stop the request — the CSRF recovery below
+      // handles a token that is missing — but a refused credential does.
+      if (mutation && !this.transport.csrfToken()) {
+        await this.readyWireUpfront(renewal, lease, flagsOf(options));
+      }
+    } catch (error) {
+      // `noLog`: a request that ends before it is sent still writes its
+      // one quiet line — the fetch's answer is the request's.
+      if (options.noLog) {
+        this.logQuietly(() => {
+          const quiet = quietLine(
+            normalizedMethod,
+            endpoint,
+            refusalOf(error) ?? undefined,
+          );
+          this.logger?.error(`${tag} ${quiet.line}`, quiet.facts);
+        });
+      }
+      throw error;
     }
 
     // The session mode is NOT a header here. How a request asks for the
@@ -1645,7 +1651,7 @@ abstract class AbstractAbapConnection
     // is a status to put on it (`quietLine`).
     if (!options.noLog) {
       this.logger?.debug(
-        `Executing ${normalizedMethod} request to: ${requestUrl}`,
+        `${tag} Executing ${normalizedMethod} request to: ${requestUrl}`,
         {
           type: 'REQUEST_INFO',
           url: requestUrl,
@@ -1663,15 +1669,18 @@ abstract class AbstractAbapConnection
       this.logQuietly(() => {
         if (options.noLog) {
           const quiet = quietLine(normalizedMethod, requestUrl, response);
-          this.logger?.debug(quiet.line, quiet.facts);
+          this.logger?.debug(`${tag} ${quiet.line}`, quiet.facts);
           return;
         }
-        this.logger?.debug(`Request succeeded with status ${response.status}`, {
-          type: 'REQUEST_SUCCESS',
-          status: response.status,
-          url: requestUrl,
-          method: normalizedMethod,
-        });
+        this.logger?.debug(
+          `${tag} Request succeeded with status ${response.status}`,
+          {
+            type: 'REQUEST_SUCCESS',
+            status: response.status,
+            url: requestUrl,
+            method: normalizedMethod,
+          },
+        );
       });
 
       return response;
@@ -1819,6 +1828,7 @@ abstract class AbstractAbapConnection
   ): Promise<IAdtWireResponse<T, D>> {
     const requestUrl = requestConfig.url;
     const normalizedMethod = requestConfig.method;
+    const tag = `ADT[${exchangeIds(requestConfig.headers)}]`;
     // FENCE FIRST, before anything reads or writes shared state.
     //
     // Fencing observeResponse() alone was not enough, and the gap was wide:
@@ -1837,11 +1847,11 @@ abstract class AbstractAbapConnection
             requestUrl,
             refusalOf(error) ?? undefined,
           );
-          this.logger?.debug(fenced.line, fenced.facts);
+          this.logger?.debug(`${tag} ${fenced.line}`, fenced.facts);
           return;
         }
         this.logger?.debug(
-          'A request from a previous session failed; its recovery is fenced',
+          `${tag} A request from a previous session failed; its recovery is fenced`,
         );
       });
       throw error;
@@ -1857,7 +1867,7 @@ abstract class AbstractAbapConnection
     } = {
       type: 'REQUEST_ERROR',
       // The failure's facts, never its text: a network error's names the host.
-      message: `Request failed: ${factWords(error)}`,
+      message: `${tag} Request failed: ${factWords(error)}`,
       url: requestUrl,
       method: normalizedMethod,
       status: refusalOf(error)?.status,
@@ -1876,8 +1886,8 @@ abstract class AbstractAbapConnection
     if (quiet) {
       this.logQuietly(() => {
         if (refusal?.status === 404)
-          this.logger?.debug(quiet.line, quiet.facts);
-        else this.logger?.error(quiet.line, quiet.facts);
+          this.logger?.debug(`${tag} ${quiet.line}`, quiet.facts);
+        else this.logger?.error(`${tag} ${quiet.line}`, quiet.facts);
       });
     }
     if (refusal) {
@@ -1906,7 +1916,7 @@ abstract class AbstractAbapConnection
       if (!quiet) {
         this.logQuietly(() =>
           this.logger?.error(
-            `Network error - cannot connect to SAP system: ${errorDetails.message}`,
+            `${tag} Network error - cannot connect to SAP system: Request failed: ${factWords(error)}`,
             errorDetails,
           ),
         );
@@ -1943,7 +1953,7 @@ abstract class AbstractAbapConnection
     ) {
       if (!quiet) {
         this.logger?.debug(
-          'CSRF token validation failed, fetching new token and retrying request',
+          `${tag} CSRF token validation failed, fetching new token and retrying request`,
           {
             url: requestUrl,
             method: normalizedMethod,
@@ -1996,7 +2006,7 @@ abstract class AbstractAbapConnection
         if (!quiet) {
           this.logQuietly(() =>
             this.logger?.debug(
-              `CSRF retry failed; rethrowing original error: ${factWords(retryError)}`,
+              `${tag} CSRF retry failed; rethrowing original error: ${factWords(retryError)}`,
             ),
           );
         }

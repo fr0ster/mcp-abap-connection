@@ -18,6 +18,7 @@ import type { SapHttpConfig } from '../../config/sapConfig.js';
 import type { AdtOnPremConnector } from '../../connection/AdtOnPremConnector.js';
 import type { OnPremHttpTransport } from '../../connection/OnPremHttpTransport.js';
 import type { ILogger } from '../../logger.js';
+import { bareLine } from '../helpers/exchangeLine.js';
 import { onPrem } from '../helpers/onPrem.js';
 
 interface Stub {
@@ -171,7 +172,7 @@ describe('a request that settles after its session was replaced', () => {
     const lines: { message: string; meta: unknown }[] = [];
     let recording = false;
     const record = (message: string, meta?: unknown) => {
-      if (recording) lines.push({ message, meta });
+      if (recording) lines.push({ message: bareLine(message), meta });
     };
     const logger: ILogger = {
       info: record,
@@ -198,7 +199,7 @@ describe('a request that settles after its session was replaced', () => {
     const lines: { message: string; meta: unknown }[] = [];
     let recording = false;
     const record = (message: string, meta?: unknown) => {
-      if (recording) lines.push({ message, meta });
+      if (recording) lines.push({ message: bareLine(message), meta });
     };
     const logger: ILogger = {
       info: record,

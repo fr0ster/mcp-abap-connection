@@ -183,7 +183,9 @@ describe('createConnection', () => {
       },
     );
 
-    const body = lines.find((line) => line.startsWith('RFC BODY (50 chars): '));
+    const body = lines.find(
+      (line) => line.startsWith('RFC[') && line.includes('] BODY (50 chars): '),
+    );
     assert.ok(body, 'logWire: the body line');
     assert.ok(body.includes('x'.repeat(10)));
     assert.ok(!body.includes('x'.repeat(11)), 'clipped at 10');

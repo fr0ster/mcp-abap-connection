@@ -102,7 +102,9 @@ describe('the SAP-PASSPORT header over RFC', () => {
         !JSON.stringify(params).toLowerCase().includes('sap-passport'),
         'no HEADER_FIELDS entry names the passport',
       );
-      const headersLine = lines.find((line) => line.startsWith('RFC HEADERS:'));
+      const headersLine = lines.find((line) =>
+        line.startsWith('RFC[-/-] HEADERS:'),
+      );
       assert.notStrictEqual(headersLine, undefined);
       assert.ok(!headersLine?.toLowerCase().includes('sap-passport'));
       assert.ok(!headersLine?.includes(PASSPORT_HEX));

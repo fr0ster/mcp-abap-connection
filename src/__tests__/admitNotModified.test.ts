@@ -265,7 +265,8 @@ describe('admitNotModified over HTTP', () => {
         lines.some(
           (line) =>
             line.level === 'debug' &&
-            line.message === 'Request succeeded with status 304',
+            line.message.startsWith('ADT[') &&
+            line.message.endsWith('] Request succeeded with status 304'),
         ),
         JSON.stringify(lines),
       );
