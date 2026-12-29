@@ -62,7 +62,7 @@ import type {
 import type { AuthOutcome, ILogonTarget } from '@mcp-abap-adt/interfaces-auth';
 import type { ILogger } from '../logger.js';
 import { WireLogonError, WireSessionLostError } from './authErrors.js';
-import { exchangeIds } from './exchangeIds.js';
+import { exchangeIds, jsonOneLine, oneLine } from './exchangeIds.js';
 import { rfcErrorOf } from './failureFacts.js';
 import type {
   IAdtEstablishContext,
@@ -1064,9 +1064,13 @@ export class RfcTransport implements IOnPremTransport {
     // its one line is the quiet one below, once there is a status.
     const noLog = request.noLog === true;
     // Every line of this exchange carries the same `RFC[<connection-id>/<request-id>]`,
-    // so an answer pairs with its request however many calls interleave.
-    const tag = `RFC[${exchangeIds(request.headers)}]`;
-    if (!noLog) this.logger?.debug(`${tag} → ${method} ${uri}`);
+    // so an answer pairs with its request however many calls interleave —
+    // read from the header fields serialised into the call, so it says what
+    // SAP receives. Every value from the request or the answer on a line is
+    // `oneLine`'s: a record is one line.
+    const tag = `RFC[${exchangeIds(headerFields.map((field) => [field.NAME, field.VALUE] as const))}]`;
+    if (!noLog)
+      this.logger?.debug(`${tag} → ${oneLine(method)} ${oneLine(uri)}`);
     // `RFC → METHOD URI` alone was not enough to debug a body that goes
     // missing or gets mis-serialised on the way to `SADT_REST_RFC_ENDPOINT`
     // (found chasing a `superPackage` that disappeared before it reached
@@ -1075,12 +1079,12 @@ export class RfcTransport implements IOnPremTransport {
     // safe to paste into an issue and small enough to want to.
     if (this.logger && this.options.logWire && !noLog) {
       this.logger.debug(
-        `${tag} HEADERS: ${JSON.stringify(redactHeaders(headerFields))}`,
+        `${tag} HEADERS: ${jsonOneLine(JSON.stringify(redactHeaders(headerFields)))}`,
       );
       // A GET has no body, and `RFC BODY (0 chars):` says nothing.
       if (body) {
         this.logger.debug(
-          `${tag} BODY (${body.length} chars): ${this.clipped(body)}`,
+          `${tag} BODY (${body.length} chars): ${oneLine(this.clipped(body))}`,
         );
       }
     }
@@ -1203,13 +1207,13 @@ export class RfcTransport implements IOnPremTransport {
     // `noLog`: the request's one line is the connection's quiet one.
     if (!noLog) {
       this.logger?.debug(
-        `${tag} ← ${status} ${statusText} (${data.length} bytes)`,
+        `${tag} ← ${status} ${oneLine(statusText)} (${data.length} bytes)`,
       );
     }
     // The line above already carries the size, so an empty body needs no line
     // of its own.
     if (this.logger && this.options.logWire && data && !noLog) {
-      this.logger.debug(`${tag} RESPONSE BODY: ${this.clipped(data)}`);
+      this.logger.debug(`${tag} RESPONSE BODY: ${oneLine(this.clipped(data))}`);
     }
 
     const response: IAdtTransportResponse = {

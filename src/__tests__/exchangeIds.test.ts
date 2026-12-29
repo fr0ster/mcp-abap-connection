@@ -10,13 +10,21 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BasicAuthProvider } from '@mcp-abap-adt/auth-providers';
 import type { ISapRfcConfig } from '@mcp-abap-adt/interfaces-auth-sap';
+import type { SapConfig } from '../config/sapConfig.js';
 import { AdtOnPremConnector } from '../connection/AdtOnPremConnector.js';
+import { exchangeIds } from '../connection/exchangeIds.js';
+import type {
+  IAdtTransportRequest,
+  IOnPremTransport,
+} from '../connection/IAdtTransport.js';
 import {
   type IRfcConversation,
   RfcTransport,
 } from '../connection/RfcTransport.js';
 import type { ILogger } from '../logger.js';
-import { idsOf } from './helpers/exchangeLine.js';
+import { bareLine, decodedIds, idsOf } from './helpers/exchangeLine.js';
+import { stubProvider } from './helpers/stubProvider.js';
+import { holdsNoSession } from './helpers/transportStub.js';
 
 interface Line {
   level: string;
@@ -51,12 +59,37 @@ function uriOf(params: Record<string, unknown>): string {
   return String(line.URI);
 }
 
+/** The header fields an `SADT_REST_RFC_ENDPOINT` call carries, by name. */
+function fieldsOf(params: Record<string, unknown>): Map<string, string> {
+  const fields = new Map<string, string>();
+  const request = params.REQUEST;
+  if (typeof request !== 'object' || request === null) return fields;
+  if (!('HEADER_FIELDS' in request)) return fields;
+  const list = request.HEADER_FIELDS;
+  for (const field of Array.isArray(list) ? list : []) {
+    if (typeof field === 'object' && field !== null) {
+      if ('NAME' in field && 'VALUE' in field) {
+        fields.set(String(field.NAME), String(field.VALUE));
+      }
+    }
+  }
+  return fields;
+}
+
+/** What one call handed the native client. */
+interface Seen {
+  uri: string;
+  fields: Map<string, string>;
+}
+
 /**
  * A stand-in for the native client: it answers each call with its own URI as
- * the body, after `delay(uri)` ms — so an answer says which request it is.
+ * the body, after `delay(uri)` ms — so an answer says which request it is —
+ * and records what each call carried in `seen`.
  */
 function echoingClient(
   delay: (uri: string) => number = () => 0,
+  seen: Seen[] = [],
 ): IRfcConversation {
   return {
     alive: true,
@@ -64,6 +97,7 @@ function echoingClient(
     close: async () => {},
     call: async (_fm, params) => {
       const uri = uriOf(params);
+      seen.push({ uri, fields: fieldsOf(params) });
       await new Promise((resolve) => setTimeout(resolve, delay(uri)));
       return {
         RESPONSE: {
@@ -161,7 +195,7 @@ describe('the RFC wire lines carry the exchange ids', () => {
 
     assert.strictEqual(
       lines[lines.length - 2]?.message,
-      'RFC[-/R\\x0aRFC[x/y] ← 200] → GET /a',
+      'RFC[-/R\\x0aRFC[x\\/y\\] ← 200] → GET /a',
     );
   });
 
@@ -209,8 +243,9 @@ describe('the connection lines carry the same ids as the wire lines', () => {
   it('pairs each answer with its request when two requests interleave', async () => {
     const { logger, lines } = recorder();
     // The first request is answered last.
+    const seen: Seen[] = [];
     const transport = new RfcTransport(
-      () => echoingClient((uri) => (uri === '/first' ? 30 : 5)),
+      () => echoingClient((uri) => (uri === '/first' ? 30 : 5), seen),
       logger,
       { logWire: true },
     );
@@ -248,15 +283,21 @@ describe('the connection lines carry the same ids as the wire lines', () => {
       byIds.set(ids, [...(byIds.get(ids) ?? []), message]);
     }
 
-    // Two exchanges, two pairs of ids, one connection id.
+    // Two exchanges, two pairs of ids.
     assert.strictEqual(byIds.size, 2, JSON.stringify(messages));
-    const pairs = [...byIds.keys()].map((ids) => ids.split('/'));
-    assert.strictEqual(pairs[0]?.[0], connection.getSessionId());
-    assert.strictEqual(pairs[1]?.[0], connection.getSessionId());
-    assert.notStrictEqual(pairs[0]?.[1], pairs[1]?.[1]);
 
     for (const [ids, exchange] of byIds) {
       const uri = exchange[0]?.endsWith('/first') ? '/first' : '/second';
+      // The ids are the ones the native call got for this request.
+      const call = seen.find((each) => each.uri === uri);
+      assert.deepStrictEqual(decodedIds(exchange[0] ?? ''), {
+        connection: [call?.fields.get('sap-adt-connection-id')],
+        request: [call?.fields.get('sap-adt-request-id')],
+      });
+      assert.strictEqual(
+        call?.fields.get('sap-adt-connection-id'),
+        connection.getSessionId(),
+      );
       assert.deepStrictEqual(
         exchange.filter((message) => !message.includes(' HEADERS: ')),
         [
@@ -350,12 +391,330 @@ describe('the connection lines carry the same ids as the wire lines', () => {
     assert.strictEqual(quiet.length, 1, JSON.stringify(quiet));
     const ids = idsOf(quiet[0]?.message ?? '');
     assert.ok(ids !== undefined, JSON.stringify(quiet));
-    assert.strictEqual(ids.split('/')[0], connection.getSessionId());
+    assert.deepStrictEqual(decodedIds(quiet[0]?.message ?? '')?.connection, [
+      connection.getSessionId(),
+    ]);
     assert.deepStrictEqual(quiet, [
       { level: 'debug', message: `ADT[${ids}] GET /quiet → 200 (15 bytes)` },
     ]);
     // The next request is another exchange: its own request id.
     const loud = lines.find((line) => line.message.endsWith('→ GET /loud'));
     assert.notStrictEqual(idsOf(loud?.message ?? ''), ids);
+  });
+});
+
+describe('the prefix reads back unambiguously', () => {
+  const ids = (connection: string[], request: string[]) =>
+    exchangeIds([
+      ...connection.map((value) => ['sap-adt-connection-id', value] as const),
+      ...request.map((value) => ['sap-adt-request-id', value] as const),
+    ]);
+
+  it('tells apart what a separator or an escape could make equal', () => {
+    const written = [
+      ids(['a/b'], ['c']),
+      ids(['a'], ['b/c']),
+      ids(['a]'], ['b']),
+      ids(['a'], ['\n']),
+      ids(['a'], ['\\x0a']),
+      ids(['a'], ['']),
+      ids(['a'], ['-']),
+      ids(['a'], []),
+      ids(['a'], ['b,c']),
+      ids(['a'], ['b', 'c']),
+    ];
+    assert.strictEqual(
+      new Set(written).size,
+      written.length,
+      written.join(' '),
+    );
+  });
+
+  it('decodes to what was sent, by the rule the tests read it with', () => {
+    const cases: [string[], string[]][] = [
+      [['a/b'], ['c]d']],
+      [['x\\y'], ['\n\u2028']],
+      [[''], ['-']],
+      [['b,c'], ['p', 'q']],
+    ];
+    for (const [connection, request] of cases) {
+      assert.deepStrictEqual(
+        decodedIds(`ADT[${ids(connection, request)}] line`),
+        { connection, request },
+      );
+      assert.strictEqual(
+        bareLine(`ADT[${ids(connection, request)}] line`),
+        'line',
+      );
+    }
+    assert.deepStrictEqual(decodedIds(`ADT[${ids([], [])}] line`), {
+      connection: null,
+      request: null,
+    });
+  });
+});
+
+describe('one record is one line', () => {
+  it('writes a multi-line body, URI and status text escaped on one line', async () => {
+    const { logger, lines } = recorder();
+    const answering: IRfcConversation = {
+      alive: true,
+      open: async () => {},
+      close: async () => {},
+      call: async () => ({
+        RESPONSE: {
+          STATUS_LINE: { STATUS_CODE: 200, REASON_PHRASE: 'O\nK' },
+          HEADER_FIELDS: [],
+          MESSAGE_BODY: Buffer.from('line 1\nline 2\\x0a', 'utf-8'),
+        },
+      }),
+    };
+    const transport = new RfcTransport(() => answering, logger, {
+      logWire: true,
+    });
+    await transport.open();
+
+    await transport.send({
+      method: 'POST',
+      url: '/a\nb',
+      headers: { 'sap-adt-request-id': 'R1', 'x-note': 'a\u2028b' },
+      data: 'one\r\ntwo',
+    });
+
+    for (const line of lines) {
+      assert.ok(!line.message.includes('\n'), line.message);
+      assert.ok(!line.message.includes('\r'), line.message);
+      assert.ok(!line.message.includes('\u2028'), line.message);
+    }
+    const messages = lines.map((line) => line.message);
+    assert.ok(messages.includes('RFC[-/R1] → POST /a\\x0ab'));
+    assert.ok(messages.includes('RFC[-/R1] BODY (8 chars): one\\x0d\\x0atwo'));
+    assert.ok(messages.includes('RFC[-/R1] ← 200 O\\x0aK (17 bytes)'));
+    assert.ok(
+      messages.includes('RFC[-/R1] RESPONSE BODY: line 1\\x0aline 2\\\\x0a'),
+    );
+    const headers = messages.find((message) =>
+      message.startsWith('RFC[-/R1] HEADERS: '),
+    );
+    // Still JSON, the same value.
+    assert.deepStrictEqual(
+      JSON.parse(bareLine(headers ?? '').slice('HEADERS: '.length))[1],
+      { NAME: 'x-note', VALUE: 'a\u2028b' },
+    );
+  });
+});
+
+describe('the ids are the ones sent, attempt by attempt', () => {
+  const rfcConfig: ISapRfcConfig = {
+    connectionType: 'rfc',
+    authType: 'basic',
+    username: 'USER',
+    password: 'PASS',
+    ashost: 'saphost',
+    sysnr: '00',
+    client: '100',
+    language: 'EN',
+  };
+  const httpConfig: SapConfig = {
+    url: 'https://sap.example.com',
+    authType: 'basic',
+    username: 'u',
+    password: 'p',
+    client: '100',
+  };
+
+  /** A provider that writes its own request id, a new one each attempt. */
+  function renamingProvider() {
+    let attempt = 0;
+    return stubProvider({
+      authorize: [
+        (target) => {
+          attempt += 1;
+          target.header('sap-adt-request-id', `P${attempt}`);
+          return { ok: true };
+        },
+      ],
+    });
+  }
+
+  function refusal(status: number, data: string): Error {
+    return Object.assign(
+      new Error(`Request failed with status code ${status}`),
+      { response: { status, statusText: '', headers: {}, data } },
+    );
+  }
+
+  it('takes the ids a credential provider wrote, as the wire received them', async () => {
+    const { logger, lines } = recorder();
+    const seen: Seen[] = [];
+    const connection = new AdtOnPremConnector(
+      rfcConfig,
+      renamingProvider(),
+      new RfcTransport(() => echoingClient(() => 0, seen), logger),
+      logger,
+    );
+    await connection.connect();
+    lines.length = 0;
+    seen.length = 0;
+
+    await connection.makeAdtRequest({ method: 'GET', url: '/a', timeout: 1 });
+    await connection.disconnect();
+
+    const sent = seen.find((each) => each.uri === '/a');
+    assert.strictEqual(sent?.fields.get('sap-adt-request-id'), 'P1');
+    const tagged = lines.filter((line) => idsOf(line.message) !== undefined);
+    assert.ok(tagged.length >= 4, JSON.stringify(lines));
+    for (const line of tagged) {
+      assert.deepStrictEqual(decodedIds(line.message)?.request, ['P1']);
+    }
+  });
+
+  it('writes a resend with the ids of the resend', async () => {
+    const { logger, lines } = recorder();
+    let sends = 0;
+    const transport: IOnPremTransport = {
+      kind: 'stub',
+      system: 'onprem',
+      ...holdsNoSession,
+      sessionEstablished: () => true,
+      csrfToken: () => 'T',
+      send: async () => {
+        sends += 1;
+        throw sends === 1
+          ? refusal(403, 'CSRF token validation failed')
+          : refusal(500, 'boom');
+      },
+    };
+    const connection = new AdtOnPremConnector(
+      httpConfig,
+      renamingProvider(),
+      transport,
+      logger,
+    );
+    await connection.connect();
+    lines.length = 0;
+
+    await assert.rejects(
+      connection.makeAdtRequest({
+        method: 'PUT',
+        url: '/a',
+        timeout: 1,
+        data: 'x',
+      }),
+    );
+    await connection.disconnect();
+
+    const requestOf = (text: string) =>
+      decodedIds(
+        lines.find((line) => bareLine(line.message).startsWith(text))
+          ?.message ?? '',
+      )?.request;
+    assert.ok(sends >= 2, JSON.stringify(lines));
+    const first = requestOf('Executing PUT');
+    assert.deepStrictEqual(requestOf('CSRF token validation failed'), first);
+    assert.deepStrictEqual(requestOf('Request failed'), first);
+    const retried = requestOf('CSRF retry failed');
+    assert.ok(retried !== undefined, JSON.stringify(lines));
+    assert.notDeepStrictEqual(retried, first);
+  });
+
+  it('reads the caller headers of a mutation after the upfront CSRF fetch, as before', async () => {
+    const headers: Record<string, string> = { 'X-Early': '1' };
+    const sent: IAdtTransportRequest[] = [];
+    let token: string | null = null;
+    // The connect's establish leaves the caller's object alone.
+    let connected = false;
+    const transport: IOnPremTransport = {
+      kind: 'stub',
+      system: 'onprem',
+      ...holdsNoSession,
+      sessionEstablished: () => true,
+      csrfToken: () => token,
+      establish: async () => {
+        // What the caller's object holds when the fetch has ended is what the
+        // request is built from.
+        if (connected) headers['X-Late'] = '1';
+        token = 'T';
+      },
+      send: async (request) => {
+        sent.push(request);
+        return { status: 200, statusText: 'OK', headers: {}, data: '' };
+      },
+    };
+    const connection = new AdtOnPremConnector(
+      httpConfig,
+      stubProvider(),
+      transport,
+      null,
+    );
+    await connection.connect();
+    connected = true;
+    token = null;
+    sent.length = 0;
+
+    await connection.makeAdtRequest({
+      method: 'PUT',
+      url: '/a',
+      timeout: 1,
+      data: 'x',
+      headers,
+    });
+    await connection.disconnect();
+
+    const put = sent.find((request) => request.method === 'PUT');
+    assert.strictEqual(put?.headers?.['X-Late'], '1');
+    assert.strictEqual(put?.headers?.['x-csrf-token'], 'T');
+  });
+
+  it('writes the upfront CSRF fetch failure and a session loss with the request ids', async () => {
+    const { logger, lines } = recorder();
+    // The connect's establish succeeds; the request's upfront fetch does not.
+    let connected = false;
+    const transport: IOnPremTransport = {
+      kind: 'stub',
+      system: 'onprem',
+      ...holdsNoSession,
+      sessionEstablished: () => true,
+      csrfToken: () => null,
+      establish: async () => {
+        if (connected) throw new Error('no token today');
+      },
+      send: async () => {
+        throw refusal(400, 'Session not found');
+      },
+    };
+    const connection = new AdtOnPremConnector(
+      httpConfig,
+      stubProvider(),
+      transport,
+      logger,
+    );
+    await connection.connect();
+    connected = true;
+    lines.length = 0;
+
+    await assert.rejects(
+      connection.makeAdtRequest({
+        method: 'PUT',
+        url: '/a',
+        timeout: 1,
+        data: 'x',
+      }),
+    );
+
+    const line = (text: string) =>
+      lines.find((each) => bareLine(each.message).startsWith(text));
+    const executing = idsOf(line('Executing PUT')?.message ?? '');
+    assert.ok(executing !== undefined, JSON.stringify(lines));
+    assert.strictEqual(
+      idsOf(line('Could not fetch CSRF token upfront')?.message ?? ''),
+      executing,
+      JSON.stringify(lines),
+    );
+    assert.strictEqual(
+      idsOf(line('Session lost')?.message ?? ''),
+      executing,
+      JSON.stringify(lines),
+    );
   });
 });

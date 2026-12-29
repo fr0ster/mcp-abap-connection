@@ -28,7 +28,7 @@ import {
   refusalOf,
 } from '../connection/IAdtTransport.js';
 import { OnPremHttpTransport } from '../connection/OnPremHttpTransport.js';
-import { bareLine } from './helpers/exchangeLine.js';
+import { bareLine, decodedIds } from './helpers/exchangeLine.js';
 import { httpClientStub, type StubResponse } from './helpers/httpClientStub.js';
 import { stubProvider } from './helpers/stubProvider.js';
 import { holdsNoSession } from './helpers/transportStub.js';
@@ -425,8 +425,11 @@ describe('noResend', () => {
   for (const status of [401, 403] as const) {
     it(`a ${status} to the CSRF fetch with noLog too: SAP's refusal, no PUT, its status on the quiet line`, async () => {
       const lines: { message: string; meta: unknown }[] = [];
+      // The connection id each line's prefix names.
+      const prefixes: (string[] | null | undefined)[] = [];
       const record = (message: string, meta?: unknown) => {
         lines.push({ message: bareLine(message), meta });
+        prefixes.push(decodedIds(message)?.connection);
       };
       const logger = {
         info: record,
@@ -450,6 +453,7 @@ describe('noResend', () => {
         transport.adoptCsrfToken(null);
         sap.discovery.push({ status, body: 'refused BODY' });
         lines.length = 0;
+        prefixes.length = 0;
         await assert.rejects(
           connection.makeAdtRequest({
             ...write(true),
@@ -462,6 +466,8 @@ describe('noResend', () => {
           },
         );
         assert.deepStrictEqual(trace(), [['GET', DISCOVERY, status]]);
+        // The quiet line carries the request's prefix.
+        assert.deepStrictEqual(prefixes, [[connection.getSessionId()]]);
         const bytes = Buffer.byteLength('refused BODY');
         assert.deepStrictEqual(lines, [
           {
