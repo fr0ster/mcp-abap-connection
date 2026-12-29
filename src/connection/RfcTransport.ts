@@ -62,6 +62,7 @@ import type {
 import type { AuthOutcome, ILogonTarget } from '@mcp-abap-adt/interfaces-auth';
 import type { ILogger } from '../logger.js';
 import { WireLogonError, WireSessionLostError } from './authErrors.js';
+import { bodyCeiling, loggedBodyChars } from './bodyLimit.js';
 import { exchangeIds, jsonOneLine, oneLine } from './exchangeIds.js';
 import { rfcErrorOf } from './failureFacts.js';
 import type {
@@ -406,13 +407,6 @@ function redactHeaders(
   );
 }
 
-/**
- * How much of a body a log line carries before it is cut. An ADT payload is
- * an ABAP source or a repository listing: whole ones are megabytes, and a log
- * sink handed a single line that size is a problem of its own.
- */
-const DEFAULT_MAX_LOGGED_BODY_CHARS = 2000;
-
 function clip(text: string, max: number): string {
   return text.length <= max
     ? text
@@ -585,20 +579,12 @@ export class RfcTransport implements IOnPremTransport {
    * `maxLoggedBodyChars` of it — the connection's refusal preview included.
    */
   loggedBodyChars(): number {
-    return this.options.logWire ? this.bodyCeiling() : 0;
+    return loggedBodyChars(this.options);
   }
 
   /** `maxLoggedBodyChars`, a nonsense value read as the default. */
   private bodyCeiling(): number {
-    const asked =
-      this.options.maxLoggedBodyChars ?? DEFAULT_MAX_LOGGED_BODY_CHARS;
-    // A nonsense ceiling is a typo in a debug option, and a debug option is
-    // not worth failing a connection over — but it is worth not honouring. A
-    // negative one reaches `slice(0, -n)`, which drops the END of the body
-    // while the line still says the rest was merely clipped: a log that lies
-    // about what it cut is worse than one that cut too much. `NaN` compares
-    // false against every bound, so the test is for the good case.
-    return asked >= 0 ? Math.floor(asked) : DEFAULT_MAX_LOGGED_BODY_CHARS;
+    return bodyCeiling(this.options.maxLoggedBodyChars);
   }
 
   async open(context?: IAdtSessionContext): Promise<void> {

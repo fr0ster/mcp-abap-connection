@@ -34,6 +34,7 @@ export {
   WireLogonError,
   WireSessionLostError,
 } from './connection/authErrors.js';
+export type { IWireBodyLogOptions } from './connection/bodyLimit.js';
 export { CloudHttpTransport } from './connection/CloudHttpTransport.js';
 // The recommended way to build a connection: the system and the wire stated,
 // a new instance per session.

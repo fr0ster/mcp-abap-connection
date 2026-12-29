@@ -57,12 +57,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method and URL are escaped too. The preview of a refusal's body in the
   fields of `Request failed` (`data`) is escaped the same way and follows the
   wire's body limit: over RFC none without `logWire`, at most
-  `maxLoggedBodyChars` (and 200); the HTTP wires keep 200. Optional
-  `loggedBodyChars()` on `IAdtTransport` says a wire's limit. Nothing sent to
-  SAP changes. No new option; bodies stay governed by `logWire` and
-  `maxLoggedBodyChars`. A log matcher on the old
+  `maxLoggedBodyChars` (and 200). Optional `loggedBodyChars()` on
+  `IAdtTransport` says a wire's limit. Nothing sent to SAP changes. A log
+  matcher on the old
   prefixes must allow the bracket. See
   [README — Pairing a request with its answer in the log](README.md#pairing-a-request-with-its-answer-in-the-log).
+- **The HTTP wires' refusal preview follows the same body setting as RFC.**
+  `OnPremHttpTransport`, `LegacyOnPremHttpTransport` and `CloudHttpTransport`
+  take `logWire` and `maxLoggedBodyChars` in their options object
+  (`createConnection`: `http: { logWire, maxLoggedBodyChars }`, the type
+  `IWireBodyLogOptions`) and answer `loggedBodyChars()`. The preview of a
+  refusal's body in `Request failed` (`data`) is then none without `logWire`
+  or with a limit of `0`, else at most `maxLoggedBodyChars` (default 2000) and
+  200, on one line, escaped. **A wire built without them no longer previews a
+  refusal's body**: pass `logWire: true` for the 200 characters as before. The
+  HTTP wires still write no body lines of their own.
 
 ## [25.2.3] - 2026-12-19
 

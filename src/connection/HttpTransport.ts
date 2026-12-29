@@ -46,6 +46,7 @@ import axios, {
 import type { ILogger } from '../logger.js';
 import { mergeCookieHeaders } from '../utils/cookies.js';
 import { AuthRefusedError, WireLogonError } from './authErrors.js';
+import { type IWireBodyLogOptions, loggedBodyChars } from './bodyLimit.js';
 import { CSRF_CONFIG, CSRF_ERROR_MESSAGES } from './csrfConfig.js';
 import { rawTextAnswer } from './exactText.js';
 import { factWords, failureCopy, httpFailure } from './failureFacts.js';
@@ -564,13 +565,27 @@ export class HttpTransport implements IAdtTransport {
      * CSRF fetch, the cloud preflight, the logoff — goes to its origin.
      *
      * `httpClient`: how the wire reaches the network. Absent: `nodeHttpClient`.
+     *
+     * `logWire`, `maxLoggedBodyChars`: how much of a body a log line about a
+     * request on this wire may carry — the connection's preview of a
+     * refusal's body (`loggedBodyChars()`). The HTTP wire writes no body lines
+     * of its own. As over RFC: none without `logWire`.
      */
     private readonly options: {
       client?: string;
       baseUrl: string;
       httpClient?: HttpClientFactory;
-    },
+    } & IWireBodyLogOptions,
   ) {}
+
+  /**
+   * A body reaches a log line only with `logWire`, and then at most
+   * `maxLoggedBodyChars` of it — the connection's refusal preview, the one
+   * body a line about an HTTP request carries.
+   */
+  loggedBodyChars(): number {
+    return loggedBodyChars(this.options);
+  }
 
   /**
    * The system's origin: where the wire's own requests go — the CSRF fetch,

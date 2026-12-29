@@ -1175,10 +1175,12 @@ escaped preview.
 are cut at `maxLoggedBodyChars`. The preview of a refusal's body in the fields
 of `Request failed` (`data`, at most 200 characters, escaped as above) follows
 the wire's limit: over RFC none without `logWire`, and at most
-`maxLoggedBodyChars`; a wire of your own says its limit with
-`loggedBodyChars()`, and the HTTP wires, which have none, keep the 200. The
-HTTP wires write no request or answer lines of their own; a request-logging
-wrapper is the consumer's.
+`maxLoggedBodyChars`, and over HTTP the same: the HTTP wires take `logWire` and
+`maxLoggedBodyChars` in their options object (`createConnection`:
+`http: { logWire, maxLoggedBodyChars }`), and preview none without `logWire` or
+with a limit of `0`. A wire of your own says its limit with `loggedBodyChars()`;
+one without it keeps the 200. The HTTP wires write no request or answer lines
+of their own; a request-logging wrapper is the consumer's.
 
 ## API Reference
 
@@ -1337,8 +1339,10 @@ body — which is how you see that a payload was mis-serialised before it reache
 `SADT_REST_RFC_ENDPOINT`. Credential header values are replaced with
 `[redacted]` and bodies are clipped at `maxLoggedBodyChars` (2000). The bodies
 themselves are not redacted, so read a captured log before pasting it into an
-issue. `HttpTransport` never logs bodies, so this is the one wire whose debug
-channel can be asked for the payload.
+issue. `HttpTransport` never logs bodies — its `logWire` and
+`maxLoggedBodyChars` govern only the preview of a refusal's body in
+`Request failed` — so this is the one wire whose debug channel can be asked for
+the payload.
 
 #### A request's language over RFC
 

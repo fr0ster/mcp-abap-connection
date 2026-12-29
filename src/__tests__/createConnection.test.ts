@@ -150,6 +150,43 @@ describe('createConnection', () => {
     await assertAddressed(conn.transport);
   });
 
+  it('passes the HTTP wire log options through, and logs no body without them', () => {
+    const http = { logWire: true, maxLoggedBodyChars: 10 };
+    const base = { config: atStand(), credential };
+    const wires = [
+      [
+        createConnection({ ...base, system: 'onprem', transport: 'http' }),
+        createConnection({
+          ...base,
+          system: 'onprem',
+          transport: 'http',
+          http,
+        }),
+      ],
+      [
+        createConnection({
+          ...base,
+          system: 'onprem',
+          transport: 'legacy-http',
+        }),
+        createConnection({
+          ...base,
+          system: 'onprem',
+          transport: 'legacy-http',
+          http,
+        }),
+      ],
+      [
+        createConnection({ ...base, system: 'cloud', transport: 'http' }),
+        createConnection({ ...base, system: 'cloud', transport: 'http', http }),
+      ],
+    ] as const;
+    for (const [plain, logged] of wires) {
+      assert.strictEqual(plain.transport.loggedBodyChars?.(), 0);
+      assert.strictEqual(logged.transport.loggedBodyChars?.(), 10);
+    }
+  });
+
   it('onprem + rfc: the on-prem connector over the RFC wire, its options passed through', async () => {
     // The options show in what the wire logs: `logWire` adds the body line,
     // `maxLoggedBodyChars` clips it.

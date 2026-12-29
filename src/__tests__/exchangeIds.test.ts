@@ -25,6 +25,7 @@ import {
 import type { ILogger } from '../logger.js';
 import { bareLine, decodedIds, idsOf } from './helpers/exchangeLine.js';
 import { httpClientStub } from './helpers/httpClientStub.js';
+import { startSapStub } from './helpers/sapStub.js';
 import { stubProvider } from './helpers/stubProvider.js';
 import { holdsNoSession } from './helpers/transportStub.js';
 
@@ -873,6 +874,73 @@ describe('review: what the prefix and the fields name', () => {
         'line1\nline2',
       ),
       'line1\\x0alin',
+    );
+  });
+
+  /** A refusal of `body` over HTTP, and the REQUEST_ERROR fields logged. */
+  async function refusedOverHttp(
+    options: { logWire?: boolean; maxLoggedBodyChars?: number },
+    body: string,
+  ) {
+    const { logger, entries } = metaRecorder();
+    const stub = await startSapStub();
+    try {
+      stub.work('/sap/bc/adt/refused', [{ status: 500, body }]);
+      const connection = new AdtOnPremConnector(
+        { url: stub.baseUrl, authType: 'basic', client: '100' },
+        stubProvider(),
+        new OnPremHttpTransport(() => ({}), null, {
+          client: '100',
+          baseUrl: stub.baseUrl,
+          ...options,
+        }),
+        logger,
+      );
+      await connection.connect();
+      await assert.rejects(
+        connection.makeAdtRequest({
+          method: 'GET',
+          url: '/sap/bc/adt/refused',
+          timeout: 0,
+        }),
+      );
+      await connection.disconnect();
+    } finally {
+      await stub.close();
+    }
+    const failed = entries.find((entry) =>
+      bareLine(entry.message).startsWith('Request failed'),
+    );
+    const meta = failed?.meta;
+    assert.ok(typeof meta === 'object' && meta !== null);
+    return 'data' in meta ? meta.data : undefined;
+  }
+
+  it('previews no refusal body over HTTP without logWire, or with a limit of 0', async () => {
+    assert.strictEqual(await refusedOverHttp({}, 'secret\nbody'), undefined);
+    assert.strictEqual(
+      await refusedOverHttp(
+        { logWire: true, maxLoggedBodyChars: 0 },
+        'secret\nbody',
+      ),
+      undefined,
+    );
+  });
+
+  it('cuts the HTTP preview at maxLoggedBodyChars and writes it on one line', async () => {
+    assert.strictEqual(
+      await refusedOverHttp(
+        { logWire: true, maxLoggedBodyChars: 9 },
+        'line1\nline2',
+      ),
+      'line1\\x0alin',
+    );
+  });
+
+  it('caps the HTTP preview at 200 characters with logWire', async () => {
+    assert.strictEqual(
+      await refusedOverHttp({ logWire: true }, 'x'.repeat(500)),
+      'x'.repeat(200),
     );
   });
 

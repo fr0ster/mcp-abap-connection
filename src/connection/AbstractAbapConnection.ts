@@ -1965,8 +1965,8 @@ abstract class AbstractAbapConnection
       });
     }
     if (refusal) {
-      // The wire's body limit holds here too: over RFC, none without
-      // `logWire`, and at most `maxLoggedBodyChars`.
+      // The wire's body limit holds here too: over RFC and HTTP alike, none
+      // without `logWire`, and at most `maxLoggedBodyChars`.
       errorDetails.data = dataPreview(
         refusal.data,
         this.transport.loggedBodyChars?.() ?? 200,
