@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name), and nothing the first hop did not send: a credential in the URL's
   userinfo still reaches only a same-origin hop. Every other hop is refused as
   before.
+- **A redirect that changes the request's `sap-client` is not followed.** A hop
+  whose `sap-client` query parameter (any case, `sap-client[]` too) differs
+  from the request's — another value, one added where the request had none, or
+  one removed — is refused before anything is sent to it ("The system answered
+  with a redirect that changes the sap-client of the request; the redirect was
+  not followed."). A hop that keeps it, or names none when the request named
+  none, is followed as before.
 
 ### Changed
 

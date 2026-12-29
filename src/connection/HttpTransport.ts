@@ -233,6 +233,32 @@ const NOT_THIS_SYSTEM =
 const REDIRECTED_ELSEWHERE =
   'The system answered with a redirect that leaves its own address; the redirect was not followed.';
 
+const REDIRECTED_TO_ANOTHER_CLIENT =
+  'The system answered with a redirect that changes the sap-client of the request; the redirect was not followed.';
+
+/**
+ * The `sap-client` values a query names, in order: a name compared trimmed and
+ * in any case, as ICF reads it, and its list form `sap-client[]` too.
+ */
+function clientsInQuery(search: URLSearchParams): string[] {
+  const named: string[] = [];
+  for (const [name, value] of search) {
+    const key = name.trim().toLowerCase();
+    if (key === 'sap-client' || key === 'sap-client[]') named.push(value);
+  }
+  return named;
+}
+
+/** Whether two hops name the same `sap-client` values, or both none. */
+function sameClients(from: URL, next: URL): boolean {
+  const before = clientsInQuery(from.searchParams);
+  const after = clientsInQuery(next.searchParams);
+  return (
+    before.length === after.length &&
+    before.every((client, index) => client === after[index])
+  );
+}
+
 /** The port a URL is served on: the one it states, else its scheme's. */
 function portOf(url: URL): string {
   return url.port || (url.protocol === 'https:' ? '443' : '80');
@@ -1115,12 +1141,8 @@ export class HttpTransport implements IAdtTransport {
     } catch {
       search = new URLSearchParams();
     }
-    for (const [name, value] of search) {
-      // A list goes out as `sap-client[]=…`; refused all the same.
-      if (/^sap-client(\[\])?$/.test(name.trim().toLowerCase())) {
-        named.push(value);
-      }
-    }
+    // A list goes out as `sap-client[]=…`; refused all the same.
+    named.push(...clientsInQuery(search));
     // And the cookie ICF also reads: `sap-usercontext=sap-client=<n>` in a
     // caller's `Cookie`. The connection's own CSRF and 401 retries put the
     // whole jar there, so a wire given no client admits the client its jar
@@ -1550,7 +1572,23 @@ export class HttpTransport implements IAdtTransport {
         const href: unknown = hop.href;
         if (typeof href === 'string') {
           const next = new URL(href);
-          if (followsTo(at ?? new URL(this.address(request.url)), next)) {
+          // The request's address as it went out, its `params` included.
+          const requested = new URL(
+            axios.getUri({
+              ...ABSOLUTE,
+              url: this.address(request.url),
+              ...(request.params !== undefined
+                ? { params: request.params }
+                : {}),
+            }),
+          );
+          // A hop that names another client than the request — changed,
+          // added or removed — would land in another logon: not followed.
+          if (!sameClients(requested, next)) {
+            elsewhere = new Error(REDIRECTED_TO_ANOTHER_CLIENT);
+            throw elsewhere;
+          }
+          if (followsTo(at ?? requested, next)) {
             at = next;
             const hopHeaders: unknown = hop.headers;
             if (typeof hopHeaders === 'object' && hopHeaders !== null) {

@@ -42,6 +42,10 @@ const REFUSED = {
   message:
     'The address of the request is not on the system this connection is for; the request was not sent.',
 };
+const OTHER_CLIENT = {
+  message:
+    'The system answered with a redirect that changes the sap-client of the request; the redirect was not followed.',
+};
 const NOT_FOLLOWED = {
   message:
     'The system answered with a redirect that leaves its own address; the redirect was not followed.',
@@ -464,6 +468,8 @@ describe('a redirect between the addresses of a landscape', () => {
     to: string,
     status: number,
     back?: string,
+    /** Where the redirect sends a request to, by the path and query it had. */
+    target: (url: string) => string = (url) => url,
   ) {
     const first: string[] = [];
     /** The headers of each request the redirecting system got. */
@@ -473,7 +479,9 @@ describe('a redirect between the addresses of a landscape', () => {
       first.push(req.url ?? '');
       firstHeaders.push(req.headers);
       req.resume();
-      res.writeHead(status, { location: `${to}${req.url}` }).end();
+      res
+        .writeHead(status, { location: `${to}${target(req.url ?? '')}` })
+        .end();
     };
     const answering = (req: IncomingMessage, res: ServerResponse) => {
       second.push({ method: req.method ?? '', headers: req.headers });
@@ -562,6 +570,58 @@ describe('a redirect between the addresses of a landscape', () => {
       await connection.disconnect();
     });
   }
+
+  for (const [name, asked, redirected] of [
+    ['changed', '?sap-client=100', '?sap-client=200'],
+    ['added where the request had none', '', '?sap-client=100'],
+    ['removed', '?sap-client=100', ''],
+    ['changed in its list form', '?sap-client=100', '?SAP-Client[]=200'],
+  ] as const) {
+    it(`is not followed when the hop's sap-client is ${name}`, async () => {
+      const { connection, first, second } = await landscape(
+        'http://sap.test',
+        'http://app.sap.test',
+        307,
+        undefined,
+        (url) =>
+          url.startsWith(PATH) ? `${url.split('?')[0]}${redirected}` : url,
+      );
+      await connection.connect();
+      const before = second.length;
+
+      await assert.rejects(
+        connection.makeAdtRequest({
+          method: 'GET',
+          url: `${PATH}${asked}`,
+          timeout: 0,
+        }),
+        OTHER_CLIENT,
+      );
+
+      assert.strictEqual(first[first.length - 1], `${PATH}${asked}`);
+      assert.strictEqual(second.length, before);
+      await connection.disconnect();
+    });
+  }
+
+  it("is followed when the hop keeps the request's sap-client", async () => {
+    const { connection, second } = await landscape(
+      'http://sap.test',
+      'http://app.sap.test',
+      307,
+    );
+    await connection.connect();
+
+    const answer = await connection.makeAdtRequest({
+      method: 'GET',
+      url: `${PATH}?sap-client=100`,
+      timeout: 0,
+    });
+
+    assert.strictEqual(answer.status, 200);
+    assert.ok(second.some((hop) => hop.method === 'GET'));
+    await connection.disconnect();
+  });
 
   it('carries the credential the first hop sent, not the first spelling the request held', async () => {
     const { connection, firstHeaders, second } = await landscape(

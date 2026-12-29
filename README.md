@@ -355,6 +355,12 @@ parent domain or another port, or from `https` to `http`, is not followed: the
 request fails before anything is sent there, so configure the address the
 system answers at — the application server's, not the message server's.
 
+A redirect whose `sap-client` query parameter (in any case, its list form
+`sap-client[]` too) differs from the request's — another value, one set where
+the request had none, or one removed — is not followed either, and nothing is
+sent to it: another client is another logon. A hop that keeps the request's
+`sap-client`, or names none when the request named none, is followed as above.
+
 A followed hop carries the `Authorization` and `Cookie` headers the hop before
 it sent — so, hop after hop, what the first one sent — exactly as they went on
 the wire: one value per name, whatever spelling the request held. A header the
@@ -591,7 +597,8 @@ alone does not reach the system over HTTP; pass the same value to the
 transport, as above. `X-SAP-Client` is not sent: ABAP ignores it. A request
 cannot name another client: a `sap-client` header, query parameter, `params`
 entry or `sap-usercontext` cookie (in any case) that differs from the connection's — or names one when the connection was
-given none — is refused before anything is sent. Another client is another
+given none — is refused before anything is sent, and so is a redirect that
+changes the request's `sap-client` (see "Where a request goes"). Another client is another
 logon, with its own user, password, session and CSRF token, so it is another
 connection.
 
