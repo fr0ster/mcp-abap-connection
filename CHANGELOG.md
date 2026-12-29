@@ -19,10 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read `ADT[<connection-id>/<request-id>] Executing …`, `… Request succeeded with status N`,
   `… Request failed: …`, and a `noLog` request's one quiet line
   `ADT[<connection-id>/<request-id>] METHOD /path → STATUS (N bytes)` (or `→ no answer`;
-  was `METHOD /path → …`). The ids are the request's `sap-adt-connection-id` and
-  `sap-adt-request-id` (the ones already sent), `-` for one it does not carry;
-  in a caller's id every code point that can break a line is escaped, as in the
-  quiet line's path. No new option; bodies stay governed by `logWire` and
+  was `METHOD /path → …`); so do the other lines about one request (the
+  upfront CSRF fetch that failed, the CSRF retry, a network error, a late
+  answer fenced, `Session lost` when a request's answer showed it). The ids
+  are the `sap-adt-connection-id` and `sap-adt-request-id` each attempt was
+  sent with — the credential provider's writing included; over RFC, the
+  header fields serialised into the call — `-` for one it does not carry. In
+  a value `\`, `/`, `]`, `,` and a lone `-` are escaped and a line break is
+  `\xNN` / `\uNNNN`, so the prefix reads back unambiguously.
+- **One record is one line:** the RFC wire's URI, status text and body
+  previews are written with the same escapes (a backslash `\\`, a line break
+  `\xNN` / `\uNNNN`), so a multi-line body no longer leaves untagged
+  continuation lines; the `HEADERS` line stays JSON. Nothing sent to SAP
+  changes. No new option; bodies stay governed by `logWire` and
   `maxLoggedBodyChars`. A log matcher on the old
   prefixes must allow the bracket. See
   [README — Pairing a request with its answer in the log](README.md#pairing-a-request-with-its-answer-in-the-log).

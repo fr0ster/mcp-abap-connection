@@ -406,7 +406,9 @@ const source = await connection.makeAdtRequest({
   run when a resend would start: SAP refuses a bad CSRF token before any ADT
   resource handler runs, but the recovery also resends on any answer whose text
   holds `CSRF token`, which a handler's own `500` may carry after it ran.
-- **`noLog: true`** — no line holds the request's query, headers or body, or the
+- **`noLog: true`** — no line holds the request's query or body, any of its
+  headers but the two ids of the line's prefix (`sap-adt-connection-id`,
+  `sap-adt-request-id`: "Pairing a request with its answer in the log"), or the
   answer's headers, status text or body: not the connection's request and
   refusal lines (no preview), not the CSRF-fetch and fence lines, not the HTTP
   wire's resend and application-server lines, not the RFC wire's URI, `logWire`
@@ -1104,18 +1106,44 @@ ADT[<connection-id>/<request-id>] Request succeeded with status 200
 ADT[<connection-id>/<request-id>] Request failed: <facts>     (instead)
 ```
 
-`ADT[…]` is the connection's own line, `RFC[…]` the RFC wire's; the other
-lines about one request — a status read out of the exception XML, the CSRF
-retry, a network error — carry the same prefix. An id the
-request does not carry is `-` (a `RfcTransport` sent to directly, with no
-connection above it: `RFC[-/-]`). A resend of the same request — the CSRF
-recovery, a credential renewal — carries the same ids. The HTTP wires write no
-request or answer lines of their own; a request-logging wrapper is the
-consumer's. A `noLog` request's one quiet line carries the prefix too —
+`ADT[…]` is the connection's own line, `RFC[…]` the RFC wire's. The other
+lines about one request carry the same prefix: a status read out of the
+exception XML, the upfront CSRF fetch that failed, the CSRF retry, a network
+error, a late answer fenced, the session lost by its answer. A `noLog`
+request's one quiet line carries it too —
 `ADT[<connection-id>/<request-id>] GET /path → 200 (N bytes)` — and the wire writes
-none. An id is the request's own text, so in an id, as in the quiet line's path,
-every code point that can break a line is written as `\xNN` or `\uNNNN`. Bodies
-stay governed by `logWire` and `maxLoggedBodyChars`.
+none. Lines that belong to no single request (a conversation opened or reset,
+a token obtained) carry none.
+
+**The ids are what SAP receives.** Each line's ids are read from the headers
+of the attempt it is about, as sent — the credential provider's writing
+included, so a provider that writes its own `sap-adt-request-id` is the one
+named; over RFC from the header fields serialised into the call. A resend (the
+CSRF recovery, a credential renewal) is authorized anew, so its lines carry
+the ids it was sent with — the same as the first attempt's unless the provider
+writes others. A line written before the request's headers are built (the
+upfront CSRF fetch's failure) carries the connection id and the request id the
+request will be built with. Nothing about what is sent changes: the request's
+headers are built where they always were, after the upfront CSRF fetch.
+
+**Reading the prefix back.** An id the request does not carry is `-` (a
+`RfcTransport` sent to directly, with no connection above it: `RFC[-/-]`). In a
+value, `\` is written `\\`, `/` `\/`, `]` `\]`, `,` `\,`, a value that is
+`-` alone `\-`, and every code point that can break a line (C0, DEL, C1 with
+NEL, U+2028, U+2029) `\xNN` or `\uNNNN`; a header named more than once gives
+its values in order, comma-separated. So the first unescaped `]` ends the
+prefix, the first unescaped `/` splits the two ids, and absent, empty and `-`
+read differently.
+
+**One record is one line.** On every line above, what comes from the request
+or the answer — the method and URI, the status text, the body previews — is
+written with the same escapes (`\` as `\\`, a line break as `\xNN` /
+`\uNNNN`), so a multi-line body is one line in the log and no continuation
+line goes untagged; the `HEADERS` line stays JSON, with DEL, C1 and
+U+2028/U+2029 written `\uNNNN`. A body's `(N chars)` counts the body, not its
+escaped preview. Bodies stay governed by `logWire` and `maxLoggedBodyChars`.
+The HTTP wires write no request or answer lines of their own; a
+request-logging wrapper is the consumer's.
 
 ## API Reference
 

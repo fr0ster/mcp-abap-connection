@@ -1280,10 +1280,12 @@ the payload.
 on the wire's lines (`→`, `HEADERS`, `BODY`, `←`, `RESPONSE BODY`, `call failed`)
 and `ADT[<connection-id>/<request-id>]` on the connection's (`Executing …`,
 `Request succeeded …`, `Request failed …`, and a `noLog` request's one quiet
-line), the ids being the request's
-`sap-adt-connection-id` and `sap-adt-request-id` — `-` for one it does not
-carry. Group a captured log by the prefix and each answer sits with its
-request. See README, "Pairing a request with its answer in the log".
+line), the ids being the `sap-adt-connection-id` and `sap-adt-request-id` the
+attempt was sent with — the credential provider's writing included — `-` for
+one it does not carry. Group a captured log by the prefix and each answer sits
+with its request; each record is one line (bodies, URIs and status texts
+escaped). See README, "Pairing a request with its answer in the log", for the
+escapes and what each line names.
 
 The two differ in what they have, not in what they are asked:
 
