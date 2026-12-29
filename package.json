@@ -57,7 +57,7 @@
     "@mcp-abap-adt/interfaces-auth-sap": "^4.0.0",
     "@mcp-abap-adt/interfaces-network": "^2.0.1",
     "@mcp-abap-adt/interfaces-utils": "^1.1.1",
-    "axios": "^1.16.0"
+    "axios": "^1.23.0"
   },
   "optionalDependencies": {
     "@mcp-abap-adt/sap-rfc-lite": "^0.4.1"

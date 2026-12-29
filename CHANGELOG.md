@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [25.2.4] - 2026-12-29
 
+### Security
+
+- **axios `^1.23.0`** (was `^1.16.0`): 1.20.0 carries GHSA-6746-99mh-37fc and
+  GHSA-26pv-57r2-4g6r (an `allowAbsoluteUrls` bypass with a slash-only
+  `baseURL`). axios 1.22 and later also take `Authorization` and `Cookie` off a
+  redirect hop that changes the origin; a hop the HTTP wire follows — the same
+  host name or a subdomain of it, the port setting unchanged, `http` up to
+  `https` ([25.2.3](#2523---2026-12-19)) — still carries the credential and the
+  session the request carried, as before. Every other hop is refused as before.
+
 ### Changed
 
 - **Every log line of one exchange carries the request's ids, so an answer

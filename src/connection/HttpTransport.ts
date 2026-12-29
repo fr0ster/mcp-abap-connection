@@ -257,6 +257,31 @@ function followsTo(from: URL, next: URL): boolean {
   );
 }
 
+/** What axios takes off a hop that changes the origin (axios 1.22 and later). */
+const CARRIED_ON_A_HOP = ['authorization', 'cookie'];
+
+/**
+ * Puts back on a followed hop what the request carried and axios took off.
+ *
+ * axios 1.22 and later strip `Authorization` and `Cookie` from every hop that
+ * changes the origin, before the request's own `beforeRedirect` runs; until
+ * then, follow-redirects kept them for the same host name, a subdomain of it
+ * and the step up from `http:` to `https:`. A hop this wire follows is one of
+ * those (`followsTo()`), and every other hop is refused before anything is
+ * sent, so the hop carries the credential and the session as the request did
+ * — the same header, name and value, and only where the hop has none of that
+ * name.
+ */
+function carryOnHop(hop: object, sent: Record<string, string>): void {
+  const present = new Set(Object.keys(hop).map((name) => name.toLowerCase()));
+  for (const [name, value] of Object.entries(sent)) {
+    const lower = name.toLowerCase();
+    if (!CARRIED_ON_A_HOP.includes(lower) || present.has(lower)) continue;
+    Reflect.set(hop, name, value);
+    present.add(lower);
+  }
+}
+
 /** The platform's logoff, which answers `200` while expiring the session cookie. */
 const ICF_LOGOFF_PATH = '/sap/public/bc/icf/logoff';
 
@@ -1523,6 +1548,10 @@ export class HttpTransport implements IAdtTransport {
           const next = new URL(href);
           if (followsTo(at ?? new URL(this.address(request.url)), next)) {
             at = next;
+            const hopHeaders: unknown = hop.headers;
+            if (typeof hopHeaders === 'object' && hopHeaders !== null) {
+              carryOnHop(hopHeaders, headers);
+            }
             return;
           }
         }
