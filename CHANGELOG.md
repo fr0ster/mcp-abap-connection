@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [25.2.4] - 2026-12-29
+
+### Changed
+
+- **Every log line of one exchange carries the request's ids, so an answer
+  pairs with its request exactly.** The RFC wire's lines read
+  `RFC[<connection-id>/<request-id>] → METHOD URI`, `… HEADERS:`, `… BODY (n chars):`,
+  `… ← status text (n bytes)`, `… RESPONSE BODY:` and `… call failed: <codeString>`
+  (were `RFC → …`, `RFC HEADERS:`, …, `RFC call failed:`); the connection's own
+  read `ADT[<connection-id>/<request-id>] Executing …`, `… Request succeeded with status N`,
+  `… Request failed: …`, and a `noLog` request's one quiet line
+  `ADT[<connection-id>/<request-id>] METHOD /path → STATUS (N bytes)` (or `→ no answer`;
+  was `METHOD /path → …`). The ids are the request's `sap-adt-connection-id` and
+  `sap-adt-request-id` (the ones already sent), `-` for one it does not carry;
+  in a caller's id every code point that can break a line is escaped, as in the
+  quiet line's path. No new option; bodies stay governed by `logWire` and
+  `maxLoggedBodyChars`. A log matcher on the old
+  prefixes must allow the bracket. See
+  [README — Pairing a request with its answer in the log](README.md#pairing-a-request-with-its-answer-in-the-log).
+
 ## [25.2.3] - 2026-12-19
 
 ### Fixed
@@ -3272,7 +3292,8 @@ const connection = createAbapConnection(config, logger);
 - JWT token refresh now properly handles connection errors (401/403 during initial connect)
 - Permission errors (403 with "ExceptionResourceNoAccess") no longer trigger JWT refresh loops
 - Proper separation: base class handles HTTP/session, concrete classes handle auth-specific errors
-[Unreleased]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.3...HEAD
+[Unreleased]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.4...HEAD
+[25.2.4]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.3...v25.2.4
 [25.2.3]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.2...v25.2.3
 [25.2.2]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.1...v25.2.2
 [25.2.1]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.0...v25.2.1
