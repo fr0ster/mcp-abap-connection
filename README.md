@@ -1121,29 +1121,45 @@ included, so a provider that writes its own `sap-adt-request-id` is the one
 named; over RFC from the header fields serialised into the call. A resend (the
 CSRF recovery, a credential renewal) is authorized anew, so its lines carry
 the ids it was sent with — the same as the first attempt's unless the provider
-writes others. A line written before the request's headers are built (the
-upfront CSRF fetch's failure) carries the connection id and the request id the
-request will be built with. Nothing about what is sent changes: the request's
-headers are built where they always were, after the upfront CSRF fetch.
+writes others. The
+lines of the upfront CSRF fetch (its failure, a session it finds replaced, the
+`noLog` line of a request it ends) come before anything of the request is
+sent: they carry the connection id and the request id the request will be
+built with, read once, before any credential writes. Nothing about what is
+sent changes: the request's headers are built where they always were, after
+the upfront CSRF fetch.
 
 **Reading the prefix back.** An id the request does not carry is `-` (a
 `RfcTransport` sent to directly, with no connection above it: `RFC[-/-]`). In a
 value, `\` is written `\\`, `/` `\/`, `]` `\]`, `,` `\,`, a value that is
-`-` alone `\-`, and every code point that can break a line (C0, DEL, C1 with
-NEL, U+2028, U+2029) `\xNN` or `\uNNNN`; a header named more than once gives
-its values in order, comma-separated. So the first unescaped `]` ends the
-prefix, the first unescaped `/` splits the two ids, and absent, empty and `-`
-read differently.
+`-` alone `\-`, every code point that can break a line (C0, DEL, C1 with NEL,
+U+2028, U+2029) `\xNN` or `\uNNNN`, and a lone surrogate `\uNNNN` (UTF-8
+cannot carry one); a header named more than once gives its values in order,
+comma-separated. So the first unescaped `]` ends the prefix, the first
+unescaped `/` splits the two ids, and absent, empty and `-` read
+differently.
 
-**One record is one line.** On every line above, what comes from the request
-or the answer — the method and URI, the status text, the body previews — is
-written with the same escapes (`\` as `\\`, a line break as `\xNN` /
-`\uNNNN`), so a multi-line body is one line in the log and no continuation
-line goes untagged; the `HEADERS` line stays JSON, with DEL, C1 and
-U+2028/U+2029 written `\uNNNN`. A body's `(N chars)` counts the body, not its
-escaped preview. Bodies stay governed by `logWire` and `maxLoggedBodyChars`.
-The HTTP wires write no request or answer lines of their own; a
-request-logging wrapper is the consumer's.
+**One record is one line.** In the message of the lines above, the parts that
+come from the request or the answer are written with the same escapes (`\` as
+`\\`, a line break as `\xNN` / `\uNNNN`): the method and URL of `Executing`,
+the method and URI of `→`, the status text of `←`, and the `BODY` and
+`RESPONSE BODY` previews — so a multi-line body is one line in the log and no
+continuation line goes untagged. The `HEADERS` line stays JSON, with DEL, C1
+and U+2028/U+2029 written `\uNNNN`. A URL's query is written as given, escaped
+but not redacted. The other words of a line are fixed, or facts (a status, a
+code); the quiet line's path and method are escaped as `noLog` describes. The
+fields a line is logged with (`url`, `method`, … beside the message) are the
+values as given, not escaped. A body's `(N chars)` counts the body, not its
+escaped preview.
+
+**Bodies.** The RFC wire's `BODY` and `RESPONSE BODY` lines need `logWire` and
+are cut at `maxLoggedBodyChars`. The preview of a refusal's body in the fields
+of `Request failed` (`data`, at most 200 characters, escaped as above) follows
+the wire's limit: over RFC none without `logWire`, and at most
+`maxLoggedBodyChars`; a wire of your own says its limit with
+`loggedBodyChars()`, and the HTTP wires, which have none, keep the 200. The
+HTTP wires write no request or answer lines of their own; a request-logging
+wrapper is the consumer's.
 
 ## API Reference
 

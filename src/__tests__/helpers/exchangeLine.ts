@@ -3,7 +3,7 @@
  * the RFC wire's lines, `ADT[<connection-id>/<request-id>]` on the
  * connection's — read with plain string code, by the rule the package writes
  * it with (`src/connection/exchangeIds.ts`): a backslash escapes the next
- * character, `\xNN` / `\uNNNN` a code point; an unescaped `]` ends the
+ * character, `\xNN` / `\uNNNN` a code point (a lone surrogate too); an unescaped `]` ends the
  * prefix, `/` splits the two ids, `,` the values of a header named twice; an
  * id that is `-` alone is absent.
  */

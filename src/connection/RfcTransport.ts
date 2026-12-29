@@ -577,6 +577,19 @@ export class RfcTransport implements IOnPremTransport {
 
   /** Cut a body down to what a log line may carry. */
   private clipped(text: string): string {
+    return clip(text, this.bodyCeiling());
+  }
+
+  /**
+   * A body reaches a log line only with `logWire`, and then at most
+   * `maxLoggedBodyChars` of it — the connection's refusal preview included.
+   */
+  loggedBodyChars(): number {
+    return this.options.logWire ? this.bodyCeiling() : 0;
+  }
+
+  /** `maxLoggedBodyChars`, a nonsense value read as the default. */
+  private bodyCeiling(): number {
     const asked =
       this.options.maxLoggedBodyChars ?? DEFAULT_MAX_LOGGED_BODY_CHARS;
     // A nonsense ceiling is a typo in a debug option, and a debug option is
@@ -585,9 +598,7 @@ export class RfcTransport implements IOnPremTransport {
     // while the line still says the rest was merely clipped: a log that lies
     // about what it cut is worse than one that cut too much. `NaN` compares
     // false against every bound, so the test is for the good case.
-    const ceiling =
-      asked >= 0 ? Math.floor(asked) : DEFAULT_MAX_LOGGED_BODY_CHARS;
-    return clip(text, ceiling);
+    return asked >= 0 ? Math.floor(asked) : DEFAULT_MAX_LOGGED_BODY_CHARS;
   }
 
   async open(context?: IAdtSessionContext): Promise<void> {

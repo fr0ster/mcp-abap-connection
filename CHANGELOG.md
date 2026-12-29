@@ -35,13 +35,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are the `sap-adt-connection-id` and `sap-adt-request-id` each attempt was
   sent with — the credential provider's writing included; over RFC, the
   header fields serialised into the call — `-` for one it does not carry. In
-  a value `\`, `/`, `]`, `,` and a lone `-` are escaped and a line break is
-  `\xNN` / `\uNNNN`, so the prefix reads back unambiguously.
+  a value `\`, `/`, `]`, `,` and a lone `-` are escaped, and a line break or a
+  lone surrogate is `\xNN` / `\uNNNN`, so the prefix reads back
+  unambiguously. The lines of the upfront CSRF fetch, a session it finds
+  replaced included, carry the ids the request will be built with, before any
+  credential writes.
 - **One record is one line:** the RFC wire's URI, status text and body
   previews are written with the same escapes (a backslash `\\`, a line break
   `\xNN` / `\uNNNN`), so a multi-line body no longer leaves untagged
-  continuation lines; the `HEADERS` line stays JSON. Nothing sent to SAP
-  changes. No new option; bodies stay governed by `logWire` and
+  continuation lines; the `HEADERS` line stays JSON; the `Executing` line's
+  method and URL are escaped too. The preview of a refusal's body in the
+  fields of `Request failed` (`data`) is escaped the same way and follows the
+  wire's body limit: over RFC none without `logWire`, at most
+  `maxLoggedBodyChars` (and 200); the HTTP wires keep 200. Optional
+  `loggedBodyChars()` on `IAdtTransport` says a wire's limit. Nothing sent to
+  SAP changes. No new option; bodies stay governed by `logWire` and
   `maxLoggedBodyChars`. A log matcher on the old
   prefixes must allow the bracket. See
   [README — Pairing a request with its answer in the log](README.md#pairing-a-request-with-its-answer-in-the-log).

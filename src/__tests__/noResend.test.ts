@@ -426,10 +426,10 @@ describe('noResend', () => {
     it(`a ${status} to the CSRF fetch with noLog too: SAP's refusal, no PUT, its status on the quiet line`, async () => {
       const lines: { message: string; meta: unknown }[] = [];
       // The connection id each line's prefix names.
-      const prefixes: (string[] | null | undefined)[] = [];
+      const prefixes: ReturnType<typeof decodedIds>[] = [];
       const record = (message: string, meta?: unknown) => {
         lines.push({ message: bareLine(message), meta });
-        prefixes.push(decodedIds(message)?.connection);
+        prefixes.push(decodedIds(message));
       };
       const logger = {
         info: record,
@@ -467,7 +467,13 @@ describe('noResend', () => {
         );
         assert.deepStrictEqual(trace(), [['GET', DISCOVERY, status]]);
         // The quiet line carries the request's prefix.
-        assert.deepStrictEqual(prefixes, [[connection.getSessionId()]]);
+        // The PUT was never sent: its request id is the one minted for it.
+        assert.strictEqual(prefixes.length, 1);
+        assert.deepStrictEqual(prefixes[0]?.connection, [
+          connection.getSessionId(),
+        ]);
+        assert.strictEqual(prefixes[0]?.request?.length, 1);
+        assert.match(prefixes[0]?.request?.[0] ?? '', /^[0-9a-f]{32}$/);
         const bytes = Buffer.byteLength('refused BODY');
         assert.deepStrictEqual(lines, [
           {

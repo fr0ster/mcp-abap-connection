@@ -91,15 +91,19 @@ const OUTRANK_THE_CREDENTIAL = ['x-csrf-token', 'content-type', 'accept'];
 type SessionObservation = 'kept' | 'lost';
 
 /**
- * The first 200 characters of a refusal's body, for a log line. The body is
+ * The first `limit` characters (at most 200) of a refusal's body, for a log
+ * line's fields, on one line (`oneLine`); none for a limit of `0`. The body is
  * the wire's, from outside the type system: an absent one, or one that will
  * not serialise (circular, a throwing `toJSON`), is no preview — never a throw
  * that would stand in for the refusal and skip what the answer means.
  */
-function dataPreview(data: unknown): string | undefined {
-  if (typeof data === 'string') return data.slice(0, 200);
+function dataPreview(data: unknown, limit: number): string | undefined {
+  const chars = Math.min(200, limit);
+  if (!(chars > 0)) return undefined;
+  if (typeof data === 'string') return oneLine(data.slice(0, chars));
   try {
-    return JSON.stringify(data)?.slice(0, 200);
+    const json = JSON.stringify(data);
+    return json === undefined ? undefined : oneLine(json.slice(0, chars));
   } catch {
     return undefined;
   }
@@ -110,6 +114,13 @@ type RequestFlags = Pick<
   IAdtTransportRequest,
   'noResend' | 'noLog' | 'rawText'
 >;
+
+/**
+ * A request's flags, and the prefix of its log lines, for an exchange the
+ * connection makes on the request's behalf (a CSRF fetch): the exchange's own
+ * lines about the request — its session lost — carry the request's prefix.
+ */
+type ExchangeFlags = RequestFlags & { tag?: string | undefined };
 
 /** A request's `noResend`, `noLog` and `rawText`, and nothing else of it. */
 function flagsOf(request: RequestFlags): RequestFlags {
@@ -1557,8 +1568,16 @@ abstract class AbstractAbapConnection
     // request's headers are built — the fetch's — names the ids the request
     // will be built with; nothing else about the request moves.
     const mintedRequestId = randomUUID().replace(/-/g, '');
-    const tagBeforeHeaders = (): string =>
-      connectionTag(this.ownRequestHeaders(customHeaders, mintedRequestId));
+    // Read once, when first needed, and reused: the ids are the ones the
+    // request will be built with, before any credential writes — nothing has
+    // been sent yet.
+    let earlyTag: string | undefined;
+    const tagBeforeHeaders = (): string => {
+      earlyTag ??= connectionTag(
+        this.ownRequestHeaders(customHeaders, mintedRequestId),
+      );
+      return earlyTag;
+    };
 
     try {
       // Whether the request may go there at all, before anything is done for
@@ -1570,12 +1589,10 @@ abstract class AbstractAbapConnection
       // exchange itself does not stop the request — the CSRF recovery below
       // handles a token that is missing — but a refused credential does.
       if (mutation && !this.transport.csrfToken()) {
-        await this.readyWireUpfront(
-          renewal,
-          lease,
-          flagsOf(options),
-          tagBeforeHeaders,
-        );
+        await this.readyWireUpfront(renewal, lease, {
+          ...flagsOf(options),
+          tag: tagBeforeHeaders(),
+        });
       }
     } catch (error) {
       // `noLog`: a request that ends before it is sent still writes its
@@ -1698,7 +1715,7 @@ abstract class AbstractAbapConnection
         // writing included — what SAP receives.
         tagged(
           connectionTag(requestConfig.headers),
-          `Executing ${normalizedMethod} request to: ${oneLine(requestUrl)}`,
+          `Executing ${oneLine(normalizedMethod)} request to: ${oneLine(requestUrl)}`,
         ),
         {
           type: 'REQUEST_INFO',
@@ -1948,7 +1965,12 @@ abstract class AbstractAbapConnection
       });
     }
     if (refusal) {
-      errorDetails.data = dataPreview(refusal.data);
+      // The wire's body limit holds here too: over RFC, none without
+      // `logWire`, and at most `maxLoggedBodyChars`.
+      errorDetails.data = dataPreview(
+        refusal.data,
+        this.transport.loggedBodyChars?.() ?? 200,
+      );
 
       // Every wire's refusal, not only axios's. A response the connection
       // never observed is a session replacement it never noticed. A stateless
@@ -2027,7 +2049,10 @@ abstract class AbstractAbapConnection
 
       try {
         this.setCsrfToken(
-          await this.fetchCsrfToken(requestUrl, lease, flagsOf(requestConfig)),
+          await this.fetchCsrfToken(requestUrl, lease, {
+            ...flagsOf(requestConfig),
+            tag,
+          }),
         );
         const refreshedToken = this.getCsrfToken();
         if (refreshedToken) {
@@ -2137,7 +2162,10 @@ abstract class AbstractAbapConnection
     try {
       if (rejection.at === 'logon') {
         this.transport.adoptCsrfToken(null);
-        await this.ensureWireReady(lease, flagsOf(requestConfig));
+        await this.ensureWireReady(lease, {
+          ...flagsOf(requestConfig),
+          tag: connectionTag(requestConfig.headers),
+        });
         const token = this.transport.csrfToken();
         if (token && ['POST', 'PUT', 'DELETE'].includes(requestConfig.method)) {
           requestHeaders['x-csrf-token'] = token;
@@ -2348,9 +2376,7 @@ abstract class AbstractAbapConnection
      * a refused logon included, the provider not asked — is the request's
      * answer: the request is not sent. `noLog`: no line of the fetch's own.
      */
-    flags: RequestFlags = {},
-    /** The prefix of the request this fetch readies the wire for. */
-    tag?: () => string,
+    flags: ExchangeFlags = {},
   ): Promise<void> {
     for (;;) {
       try {
@@ -2377,7 +2403,7 @@ abstract class AbstractAbapConnection
           if (!flags.noLog) {
             this.logger?.debug(
               tagged(
-                tag?.(),
+                flags.tag,
                 `Could not fetch CSRF token upfront, will retry on error: ${factWords(error)}`,
               ),
             );
@@ -2420,8 +2446,8 @@ abstract class AbstractAbapConnection
      * Omitted during connect(), which has no lease.
      */
     fence?: number | Pick<RequestLease, 'generation'>,
-    /** The flags of the request the token is fetched for. */
-    flags: RequestFlags = {},
+    /** The flags of the request the token is fetched for, and its prefix. */
+    flags: ExchangeFlags = {},
   ): Promise<string> {
     // Dropped first, because this is only ever reached to REPLACE one: the
     // establishment is idempotent and would hand back the very token the
@@ -2482,8 +2508,8 @@ abstract class AbstractAbapConnection
   private async ensureWireReady(
     /** The request's lease: fences what is sent and the response effects. */
     lease: Pick<RequestLease, 'generation'>,
-    /** The flags of the request the wire is made ready for. */
-    flags: RequestFlags = {},
+    /** The flags of the request the wire is made ready for, and its prefix. */
+    flags: ExchangeFlags = {},
   ): Promise<void> {
     await this.transport.establish(this.leasedContext(lease, undefined, flags));
   }
@@ -2507,8 +2533,8 @@ abstract class AbstractAbapConnection
   private leasedContext(
     lease?: Pick<RequestLease, 'generation'>,
     generation: number | undefined = lease?.generation,
-    /** The flags of the request the exchange is made for. */
-    flags: RequestFlags = {},
+    /** The flags of the request the exchange is made for, and its prefix. */
+    flags: ExchangeFlags = {},
   ): IAdtSessionContext {
     const quiet = flags.noLog === true;
     return {
@@ -2542,6 +2568,7 @@ abstract class AbstractAbapConnection
           generation,
           false,
           quiet,
+          flags.tag,
         );
       },
     };

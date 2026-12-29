@@ -17,12 +17,14 @@ import type {
   IAdtTransportRequest,
   IOnPremTransport,
 } from '../connection/IAdtTransport.js';
+import { OnPremHttpTransport } from '../connection/OnPremHttpTransport.js';
 import {
   type IRfcConversation,
   RfcTransport,
 } from '../connection/RfcTransport.js';
 import type { ILogger } from '../logger.js';
 import { bareLine, decodedIds, idsOf } from './helpers/exchangeLine.js';
+import { httpClientStub } from './helpers/httpClientStub.js';
 import { stubProvider } from './helpers/stubProvider.js';
 import { holdsNoSession } from './helpers/transportStub.js';
 
@@ -422,12 +424,19 @@ describe('the prefix reads back unambiguously', () => {
       ids(['a'], []),
       ids(['a'], ['b,c']),
       ids(['a'], ['b', 'c']),
+      // Two lone surrogates, which a UTF-8 log would both write as U+FFFD.
+      ids(['a'], ['\ud800']),
+      ids(['a'], ['\udc00']),
     ];
     assert.strictEqual(
       new Set(written).size,
       written.length,
       written.join(' '),
     );
+    // Each one survives UTF-8 as it is.
+    for (const text of written) {
+      assert.strictEqual(Buffer.from(text, 'utf-8').toString('utf-8'), text);
+    }
   });
 
   it('decodes to what was sent, by the rule the tests read it with', () => {
@@ -436,6 +445,7 @@ describe('the prefix reads back unambiguously', () => {
       [['x\\y'], ['\n\u2028']],
       [[''], ['-']],
       [['b,c'], ['p', 'q']],
+      [['s'], ['\ud800']],
     ];
     for (const [connection, request] of cases) {
       assert.deepStrictEqual(
@@ -572,14 +582,17 @@ describe('the ids are the ones sent, attempt by attempt', () => {
   it('writes a resend with the ids of the resend', async () => {
     const { logger, lines } = recorder();
     let sends = 0;
+    /** The request id each attempt was sent with. */
+    const sentIds: (string | undefined)[] = [];
     const transport: IOnPremTransport = {
       kind: 'stub',
       system: 'onprem',
       ...holdsNoSession,
       sessionEstablished: () => true,
       csrfToken: () => 'T',
-      send: async () => {
+      send: async (request) => {
         sends += 1;
+        sentIds.push(request.headers?.['sap-adt-request-id']);
         throw sends === 1
           ? refusal(403, 'CSRF token validation failed')
           : refusal(500, 'boom');
@@ -609,13 +622,15 @@ describe('the ids are the ones sent, attempt by attempt', () => {
         lines.find((line) => bareLine(line.message).startsWith(text))
           ?.message ?? '',
       )?.request;
-    assert.ok(sends >= 2, JSON.stringify(lines));
-    const first = requestOf('Executing PUT');
-    assert.deepStrictEqual(requestOf('CSRF token validation failed'), first);
-    assert.deepStrictEqual(requestOf('Request failed'), first);
-    const retried = requestOf('CSRF retry failed');
-    assert.ok(retried !== undefined, JSON.stringify(lines));
-    assert.notDeepStrictEqual(retried, first);
+    assert.strictEqual(sends, 2, JSON.stringify(lines));
+    assert.deepStrictEqual(sentIds, ['P1', 'P2']);
+    // Each line names the attempt it is about, as that attempt was sent.
+    assert.deepStrictEqual(requestOf('Executing PUT'), [sentIds[0]]);
+    assert.deepStrictEqual(requestOf('Request failed'), [sentIds[0]]);
+    assert.deepStrictEqual(requestOf('CSRF token validation failed'), [
+      sentIds[0],
+    ]);
+    assert.deepStrictEqual(requestOf('CSRF retry failed'), [sentIds[1]]);
   });
 
   it('reads the caller headers of a mutation after the upfront CSRF fetch, as before', async () => {
@@ -715,6 +730,185 @@ describe('the ids are the ones sent, attempt by attempt', () => {
       idsOf(line('Session lost')?.message ?? ''),
       executing,
       JSON.stringify(lines),
+    );
+  });
+});
+
+describe('review: what the prefix and the fields name', () => {
+  const rfcConfig: ISapRfcConfig = {
+    connectionType: 'rfc',
+    authType: 'basic',
+    username: 'USER',
+    password: 'PASS',
+    ashost: 'saphost',
+    sysnr: '00',
+    client: '100',
+    language: 'EN',
+  };
+  const BASE = 'http://sap.invalid';
+
+  interface Entry {
+    level: string;
+    message: string;
+    meta: unknown;
+  }
+  function metaRecorder(): { logger: ILogger; entries: Entry[] } {
+    const entries: Entry[] = [];
+    const at =
+      (level: string) =>
+      (message: string, meta?: unknown): void => {
+        entries.push({ level, message, meta });
+      };
+    return {
+      entries,
+      logger: {
+        info: at('info'),
+        warn: at('warn'),
+        error: at('error'),
+        debug: at('debug'),
+      },
+    };
+  }
+
+  it('writes a session lost by the upfront CSRF fetch with the request prefix', async () => {
+    const { logger, entries } = metaRecorder();
+    let fetches = 0;
+    const client = httpClientStub(async (request) => {
+      if (request.url.includes('discovery')) {
+        fetches += 1;
+        return {
+          status: 200,
+          headers: {
+            'x-csrf-token': `T${fetches}`,
+            // The second fetch answers in another session.
+            'set-cookie': `SAP_SESSIONID_STUB_100=S${fetches}; Path=/`,
+          },
+        };
+      }
+      return { status: 200, data: 'ok' };
+    });
+    const transport = new OnPremHttpTransport(() => ({}), null, {
+      client: '100',
+      baseUrl: BASE,
+      httpClient: client,
+    });
+    const connection = new AdtOnPremConnector(
+      { url: BASE, authType: 'basic', client: '100' },
+      stubProvider(),
+      transport,
+      logger,
+    );
+    await connection.connect();
+    transport.adoptCsrfToken(null);
+    entries.length = 0;
+
+    await connection
+      .makeAdtRequest({ method: 'PUT', url: '/a', timeout: 1, data: 'x' })
+      .catch(() => undefined);
+    await connection.disconnect().catch(() => undefined);
+
+    const lost = entries.find((entry) =>
+      bareLine(entry.message).startsWith('Session lost'),
+    );
+    assert.ok(lost !== undefined, JSON.stringify(entries));
+    const ids = decodedIds(lost.message);
+    assert.deepStrictEqual(ids?.connection, [connection.getSessionId()]);
+    assert.strictEqual(ids?.request?.length, 1);
+    assert.match(ids?.request?.[0] ?? '', /^[0-9a-f]{32}$/);
+  });
+
+  /** A refusal of `body` over RFC, and the REQUEST_ERROR fields logged. */
+  async function refusedOverRfc(
+    options: { logWire?: boolean; maxLoggedBodyChars?: number },
+    body: string,
+  ) {
+    const { logger, entries } = metaRecorder();
+    const conversation: IRfcConversation = {
+      ...echoingClient(),
+      call: async (fm, params) =>
+        uriOf(params) === '/refused'
+          ? {
+              RESPONSE: {
+                STATUS_LINE: { STATUS_CODE: 500, REASON_PHRASE: 'Error' },
+                HEADER_FIELDS: [],
+                MESSAGE_BODY: Buffer.from(body, 'utf-8'),
+              },
+            }
+          : echoingClient().call(fm, params),
+    };
+    const connection = new AdtOnPremConnector(
+      rfcConfig,
+      new BasicAuthProvider('USER', 'PASS'),
+      new RfcTransport(() => conversation, null, options),
+      logger,
+    );
+    await connection.connect();
+    await assert.rejects(
+      connection.makeAdtRequest({ method: 'GET', url: '/refused', timeout: 1 }),
+    );
+    await connection.disconnect();
+    const failed = entries.find((entry) =>
+      bareLine(entry.message).startsWith('Request failed'),
+    );
+    const meta = failed?.meta;
+    assert.ok(typeof meta === 'object' && meta !== null);
+    return 'data' in meta ? meta.data : undefined;
+  }
+
+  it('previews no refusal body over RFC without logWire', async () => {
+    assert.strictEqual(await refusedOverRfc({}, 'secret\nbody'), undefined);
+    assert.strictEqual(
+      await refusedOverRfc(
+        { logWire: true, maxLoggedBodyChars: 0 },
+        'secret\nbody',
+      ),
+      undefined,
+    );
+  });
+
+  it('cuts the preview at maxLoggedBodyChars and writes it on one line', async () => {
+    assert.strictEqual(
+      await refusedOverRfc(
+        { logWire: true, maxLoggedBodyChars: 9 },
+        'line1\nline2',
+      ),
+      'line1\\x0alin',
+    );
+  });
+
+  it('escapes the method of the Executing line', async () => {
+    const { logger, entries } = metaRecorder();
+    const transport: IOnPremTransport = {
+      kind: 'stub',
+      system: 'onprem',
+      ...holdsNoSession,
+      sessionEstablished: () => true,
+      send: async () => ({
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        data: '',
+      }),
+    };
+    const connection = new AdtOnPremConnector(
+      rfcConfig,
+      stubProvider(),
+      transport,
+      logger,
+    );
+    await connection.connect();
+    await connection.makeAdtRequest({
+      method: 'get\nX',
+      url: '/a',
+      timeout: 1,
+    });
+    await connection.disconnect();
+    const executing = entries.find((entry) =>
+      bareLine(entry.message).startsWith('Executing'),
+    );
+    assert.strictEqual(
+      bareLine(executing?.message ?? ''),
+      'Executing GET\\x0aX request to: /a',
     );
   });
 });

@@ -29,11 +29,14 @@ interface Stub {
   /** Body for that answer — a CSRF complaint or a dead-session message. */
   workBody: string;
   workHeaders: Record<string, string>;
+  /** The `sap-adt-request-id` of each /work request, in order. */
+  workRequestIds: string[];
   close(): Promise<void>;
 }
 
 async function startStub(): Promise<Stub> {
   const sessions: string[] = [];
+  const workRequestIds: string[] = [];
   const stub = {
     workStatus: 200,
     workBody: '',
@@ -52,6 +55,9 @@ async function startStub(): Promise<Stub> {
       res.end('<service/>');
       return;
     }
+    if (url.startsWith('/sap/bc/adt/work')) {
+      workRequestIds.push(String(req.headers['sap-adt-request-id']));
+    }
     res.writeHead(stub.workStatus, {
       'content-type': 'text/plain',
       ...stub.workHeaders,
@@ -65,6 +71,7 @@ async function startStub(): Promise<Stub> {
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
     sessions,
+    workRequestIds,
     get workStatus() {
       return stub.workStatus;
     },
@@ -174,12 +181,12 @@ describe('a request that settles after its session was replaced', () => {
   it('with noLog, a late successful answer writes the quiet line alone', async () => {
     const lines: { message: string; meta: unknown }[] = [];
     // The connection id each line's prefix names.
-    const prefixes: (string[] | null | undefined)[] = [];
+    const prefixes: ReturnType<typeof decodedIds>[] = [];
     let recording = false;
     const record = (message: string, meta?: unknown) => {
       if (!recording) return;
       lines.push({ message: bareLine(message), meta });
-      prefixes.push(decodedIds(message)?.connection);
+      prefixes.push(decodedIds(message));
     };
     const logger: ILogger = {
       info: record,
@@ -193,7 +200,13 @@ describe('a request that settles after its session was replaced', () => {
         recording = true;
       },
     });
-    assert.deepStrictEqual(prefixes, [[conn.getSessionId()]]);
+    // The ids the request was sent with.
+    assert.deepStrictEqual(prefixes, [
+      {
+        connection: [conn.getSessionId()],
+        request: [stub.workRequestIds[0]],
+      },
+    ]);
     const bytes = Buffer.byteLength('late ACANARY');
     assert.deepStrictEqual(lines, [
       {
@@ -206,12 +219,12 @@ describe('a request that settles after its session was replaced', () => {
   it('with noLog, the fenced request writes the quiet line alone', async () => {
     const lines: { message: string; meta: unknown }[] = [];
     // The connection id each line's prefix names.
-    const prefixes: (string[] | null | undefined)[] = [];
+    const prefixes: ReturnType<typeof decodedIds>[] = [];
     let recording = false;
     const record = (message: string, meta?: unknown) => {
       if (!recording) return;
       lines.push({ message: bareLine(message), meta });
-      prefixes.push(decodedIds(message)?.connection);
+      prefixes.push(decodedIds(message));
     };
     const logger: ILogger = {
       info: record,
@@ -230,7 +243,13 @@ describe('a request that settles after its session was replaced', () => {
         },
       },
     );
-    assert.deepStrictEqual(prefixes, [[conn.getSessionId()]]);
+    // The ids the request was sent with.
+    assert.deepStrictEqual(prefixes, [
+      {
+        connection: [conn.getSessionId()],
+        request: [stub.workRequestIds[0]],
+      },
+    ]);
     const bytes = Buffer.byteLength('CSRF token validation failed ACANARY');
     assert.deepStrictEqual(lines, [
       {

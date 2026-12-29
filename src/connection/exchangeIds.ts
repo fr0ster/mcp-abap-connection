@@ -2,12 +2,19 @@ import { escapedControls } from './quietLine.js';
 
 /**
  * Text from outside the package on one log line, readable back unambiguously:
- * a backslash is written `\\`, and every code point that can break a line
- * (C0, DEL, C1 with NEL, U+2028, U+2029) `\xNN` or `\uNNNN` — so a newline and
- * the literal text `\x0a` never read the same. Plain string code.
+ * a backslash is written `\\`, every code point that can break a line (C0,
+ * DEL, C1 with NEL, U+2028, U+2029) `\xNN` or `\uNNNN`, and a lone surrogate
+ * `\uNNNN` — which UTF-8 cannot carry, and a log writer would turn into
+ * U+FFFD, so two different texts would read the same. A newline and the
+ * literal text `\x0a` never read the same. Plain string code.
  */
 export function oneLine(text: string): string {
-  return escapedControls(text.split('\\').join('\\\\'));
+  let out = '';
+  for (const char of escapedControls(text.split('\\').join('\\\\'))) {
+    const code = char.codePointAt(0) ?? 0;
+    out += code >= 0xd800 && code <= 0xdfff ? `\\u${code.toString(16)}` : char;
+  }
+  return out;
 }
 
 /**
