@@ -867,7 +867,8 @@ without them behaves as before. In short:
   is the answer and the request is not sent); a
   `3xx` from SAP's endpoint is the answer, not followed.
 - `noLog: true` — the connection writes exactly one line about the request,
-  `METHOD /path → STATUS (N bytes)` (or `→ no answer`), the path without its
+  `ADT[<connection-id>/<request-id>] METHOD /path → STATUS (N bytes)` (or
+  `→ no answer`; the prefix since 25.2.4), the path without its
   query, host or user; the wires write none of their own, two fixed-word lines
   aside (`CSRF token obtained`, and the cloud wire's
   `The server published no logoff resource; sending the platform logoff`); the thrown error keeps SAP's answer.
@@ -1274,6 +1275,15 @@ all would pay to build a copy of every body on the wire and throw it away.
 `HttpTransport` logs no bodies at any setting, so "turn debug on" means
 different things on the two wires; this is the only one that can be asked for
 the payload.
+
+**Every line of one exchange carries its ids** (25.2.4): `RFC[<connection-id>/<request-id>]`
+on the wire's lines (`→`, `HEADERS`, `BODY`, `←`, `RESPONSE BODY`, `call failed`)
+and `ADT[<connection-id>/<request-id>]` on the connection's (`Executing …`,
+`Request succeeded …`, `Request failed …`, and a `noLog` request's one quiet
+line), the ids being the request's
+`sap-adt-connection-id` and `sap-adt-request-id` — `-` for one it does not
+carry. Group a captured log by the prefix and each answer sits with its
+request. See README, "Pairing a request with its answer in the log".
 
 The two differ in what they have, not in what they are asked:
 

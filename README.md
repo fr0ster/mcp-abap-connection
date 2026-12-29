@@ -411,8 +411,10 @@ const source = await connection.makeAdtRequest({
   refusal lines (no preview), not the CSRF-fetch and fence lines, not the HTTP
   wire's resend and application-server lines, not the RFC wire's URI, `logWire`
   headers and bodies, status text, conversation and cleanup lines. Exactly one
-  line is written per request, by the connection: `METHOD /path → STATUS (N
-  bytes)` for its answer or refusal — or `METHOD /path → no answer` — with the
+  line is written per request, by the connection: `ADT[<connection-id>/<request-id>]
+  METHOD /path → STATUS (N bytes)` for its answer or refusal — or
+  `ADT[<connection-id>/<request-id>] METHOD /path → no answer` (the prefix: "Pairing
+  a request with its answer in the log") — with the
   fields `{ method, path, status, bytes }` — whatever path the request takes: a
   CSRF fetch that ends it before it is sent, a recovery, a session the answer
   shows lost (the loss reaches you as the error's `sessionLost` /
@@ -1081,6 +1083,39 @@ const connection = new AdtOnPremConnector(
   logger,
 );
 ```
+
+#### Pairing a request with its answer in the log
+
+Every line about one request carries the same two ids — the connection id and
+the request id it is sent with (`sap-adt-connection-id`, `sap-adt-request-id`;
+the connection writes both on every request, a request id of the caller's own
+is kept) — in one fixed prefix, so an answer pairs with its request however
+many requests interleave:
+
+```text
+ADT[<connection-id>/<request-id>] Executing GET request to: /sap/bc/adt/…
+RFC[<connection-id>/<request-id>] → GET /sap/bc/adt/…
+RFC[<connection-id>/<request-id>] HEADERS: […]               (logWire)
+RFC[<connection-id>/<request-id>] BODY (<n> chars): …         (logWire, a body)
+RFC[<connection-id>/<request-id>] ← 200 OK (<n> bytes)
+RFC[<connection-id>/<request-id>] RESPONSE BODY: …            (logWire, a body)
+RFC[<connection-id>/<request-id>] call failed: <codeString>   (instead of the answer)
+ADT[<connection-id>/<request-id>] Request succeeded with status 200
+ADT[<connection-id>/<request-id>] Request failed: <facts>     (instead)
+```
+
+`ADT[…]` is the connection's own line, `RFC[…]` the RFC wire's; the other
+lines about one request — a status read out of the exception XML, the CSRF
+retry, a network error — carry the same prefix. An id the
+request does not carry is `-` (a `RfcTransport` sent to directly, with no
+connection above it: `RFC[-/-]`). A resend of the same request — the CSRF
+recovery, a credential renewal — carries the same ids. The HTTP wires write no
+request or answer lines of their own; a request-logging wrapper is the
+consumer's. A `noLog` request's one quiet line carries the prefix too —
+`ADT[<connection-id>/<request-id>] GET /path → 200 (N bytes)` — and the wire writes
+none. An id is the request's own text, so in an id, as in the quiet line's path,
+every code point that can break a line is written as `\xNN` or `\uNNNN`. Bodies
+stay governed by `logWire` and `maxLoggedBodyChars`.
 
 ## API Reference
 
