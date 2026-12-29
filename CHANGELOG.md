@@ -7,7 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [25.2.4] - 2026-12-29
+## [25.3.0] - 2026-12-29
+
+### Added
+
+- **`http` option of `createConnection`**: `{ logWire?, maxLoggedBodyChars? }`
+  for the HTTP wires, beside `rfc`; the HTTP transports take the same two
+  fields in their options object. They govern the refusal preview only (see
+  Changed).
+- **`IWireBodyLogOptions`**, exported: the type of those two fields.
+- **`loggedBodyChars()`**: optional on `IAdtTransport` — how many characters
+  of a body a log line about a request on the wire may carry (`0` for none);
+  a wire without it keeps 200. `RfcTransport` and the HTTP transports answer
+  it.
 
 ### Security
 
@@ -3341,8 +3353,8 @@ const connection = createAbapConnection(config, logger);
 - JWT token refresh now properly handles connection errors (401/403 during initial connect)
 - Permission errors (403 with "ExceptionResourceNoAccess") no longer trigger JWT refresh loops
 - Proper separation: base class handles HTTP/session, concrete classes handle auth-specific errors
-[Unreleased]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.4...HEAD
-[25.2.4]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.3...v25.2.4
+[Unreleased]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.3.0...HEAD
+[25.3.0]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.3...v25.3.0
 [25.2.3]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.2...v25.2.3
 [25.2.2]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.1...v25.2.2
 [25.2.1]: https://github.com/fr0ster/mcp-abap-connection/compare/v25.2.0...v25.2.1

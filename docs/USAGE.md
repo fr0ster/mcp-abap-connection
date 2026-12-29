@@ -869,7 +869,7 @@ without them behaves as before. In short:
   `3xx` from SAP's endpoint is the answer, not followed.
 - `noLog: true` — the connection writes exactly one line about the request,
   `ADT[<connection-id>/<request-id>] METHOD /path → STATUS (N bytes)` (or
-  `→ no answer`; the prefix since 25.2.4), the path without its
+  `→ no answer`; the prefix since 25.3.0), the path without its
   query, host or user; the wires write none of their own, two fixed-word lines
   aside (`CSRF token obtained`, and the cloud wire's
   `The server published no logoff resource; sending the platform logoff`); the thrown error keeps SAP's answer.
@@ -1149,7 +1149,7 @@ unchanged and never from `https` to `http`, each hop checked against the one
 before it; anything else is refused (25.2.3). A hop whose `sap-client` query
 values differ from the request's (its query and `params`) — another value, a
 second occurrence even of the same value, one added or one removed — is refused
-too, before anything is sent to it (25.2.4): see
+too, before anything is sent to it (25.3.0): see
 [Where a request goes](../README.md#where-a-request-goes). `httpClient`, optional
 (20.0.0), is how the wire reaches the network — an `HttpClientFactory`:
 `create(agents)` returns the axios instance every request goes through, built
@@ -1285,7 +1285,7 @@ all would pay to build a copy of every body on the wire and throw it away.
 different things on the two wires; this is the only one that can be asked for
 the payload.
 
-**The refusal preview is opt-in on both wires** (25.2.4). The fields of the
+**The refusal preview is opt-in on both wires** (25.3.0). The fields of the
 connection's `Request failed` line carry a preview of a refusal's body
 (`data`) only when the wire says it may: `logWire` on, in the options object of
 `RfcTransport` and of the HTTP wires alike (`createConnection`: `rfc` /
@@ -1294,7 +1294,7 @@ of what is logged, on one line — escaped first, then cut, never inside an
 escape; a limit of `0` gives none. A wire of your own says its limit with the
 optional `loggedBodyChars()`; one without it keeps 200.
 
-**Every line of one exchange carries its ids** (25.2.4): `RFC[<connection-id>/<request-id>]`
+**Every line of one exchange carries its ids** (25.3.0): `RFC[<connection-id>/<request-id>]`
 on the wire's lines (`→`, `HEADERS`, `BODY`, `←`, `RESPONSE BODY`, `call failed`)
 and `ADT[<connection-id>/<request-id>]` on the connection's (`Executing …`,
 `Request succeeded …`, `Request failed …`, and a `noLog` request's one quiet
