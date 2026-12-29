@@ -266,6 +266,93 @@ describe('a redirect', () => {
     headers: { location },
   });
 
+  /** A request to `PATH` (its query `asked`, or `params`) redirected to `location`. */
+  async function redirectedOnce(
+    asked: { query?: string; params?: Record<string, string> },
+    location: string,
+  ) {
+    const { connection } = onPrem();
+    await connection.connect();
+    own.work(PATH, [to(location, 307)]);
+    const sent = connection.makeAdtRequest({
+      method: 'GET',
+      url: `${PATH}${asked.query ?? ''}`,
+      ...(asked.params !== undefined ? { params: asked.params } : {}),
+      timeout: 0,
+    });
+    return { connection, sent };
+  }
+
+  for (const [name, asked, location] of [
+    [
+      'a relative Location that changes it',
+      { query: '?sap-client=100' },
+      '/second?sap-client=200',
+    ],
+    [
+      'a second occurrence of the same value',
+      { query: '?sap-client=100' },
+      '/second?sap-client=100&sap-client=100',
+    ],
+    [
+      'an encoded name where the request named none',
+      {},
+      '/second?sap%2Dclient=100',
+    ],
+    [
+      'one moved into the fragment, which is never sent',
+      { query: '?sap-client=100' },
+      '/second#sap-client=100',
+    ],
+    [
+      'one the request gave through params, removed',
+      { params: { 'sap-client': '100' } },
+      '/second',
+    ],
+    [
+      'one the request gave through params, changed',
+      { params: { 'sap-client': '100' } },
+      '/second?sap-client=200',
+    ],
+  ] as const) {
+    it(`that changes the sap-client is not followed: ${name}`, async () => {
+      const { connection, sent } = await redirectedOnce(asked, location);
+
+      await assert.rejects(sent, OTHER_CLIENT);
+
+      assert.strictEqual(own.sentTo(PATH).length, 1);
+      assert.deepStrictEqual(own.sentTo('/second'), []);
+      await connection.disconnect();
+    });
+  }
+
+  for (const [name, asked, location] of [
+    [
+      'a relative Location that keeps it',
+      { query: '?sap-client=100' },
+      '/second?sap-client=100',
+    ],
+    [
+      'one the request gave through params, kept',
+      { params: { 'sap-client': '100' } },
+      '/second?sap-client=100',
+    ],
+    [
+      'a fragment that looks like one, where the request named none',
+      {},
+      '/second#?sap-client=200',
+    ],
+  ] as const) {
+    it(`that keeps the sap-client is followed: ${name}`, async () => {
+      const { connection, sent } = await redirectedOnce(asked, location);
+
+      assert.strictEqual((await sent).status, 200);
+
+      assert.strictEqual(own.sentTo('/second').length, 1);
+      await connection.disconnect();
+    });
+  }
+
   it('to another origin is not followed, on the first hop', async () => {
     const { connection } = onPrem();
     await connection.connect();
@@ -551,7 +638,11 @@ describe('a redirect between the addresses of a landscape', () => {
     ],
   ] as const) {
     it(`is followed with the credential and the session: ${name}`, async () => {
-      const { connection, second } = await landscape(from, to, 307);
+      const { connection, firstHeaders, second } = await landscape(
+        from,
+        to,
+        307,
+      );
       await connection.connect();
 
       const answer = await connection.makeAdtRequest({
@@ -566,7 +657,15 @@ describe('a redirect between the addresses of a landscape', () => {
       assert.strictEqual(sent?.method, 'POST');
       assert.strictEqual(sent?.headers.authorization, 'Stub 0');
       assert.strictEqual(sent?.headers['x-csrf-token'], 'TOKEN');
-      assert.ok(sent?.headers.cookie?.includes('SAP_SESSIONID_STUB_100=S1'));
+      // Exactly the cookies the first hop sent: the session and the client,
+      // nothing added.
+      const cookies =
+        'SAP_SESSIONID_STUB_100=S1; sap-usercontext=sap-client=100';
+      assert.strictEqual(
+        firstHeaders[firstHeaders.length - 1]?.cookie,
+        cookies,
+      );
+      assert.strictEqual(sent?.headers.cookie, cookies);
       await connection.disconnect();
     });
   }

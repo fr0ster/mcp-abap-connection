@@ -873,7 +873,16 @@ describe('review: what the prefix and the fields name', () => {
         { logWire: true, maxLoggedBodyChars: 9 },
         'line1\nline2',
       ),
-      'line1\\x0alin',
+      'line1\\x0a',
+    );
+    // The limit is on what is logged: an escape that does not fit whole is
+    // left out, never cut.
+    assert.strictEqual(
+      await refusedOverRfc(
+        { logWire: true, maxLoggedBodyChars: 7 },
+        'line1\nline2',
+      ),
+      'line1',
     );
   });
 
@@ -933,7 +942,16 @@ describe('review: what the prefix and the fields name', () => {
         { logWire: true, maxLoggedBodyChars: 9 },
         'line1\nline2',
       ),
-      'line1\\x0alin',
+      'line1\\x0a',
+    );
+    // The limit is on what is logged: an escape that does not fit whole is
+    // left out, never cut.
+    assert.strictEqual(
+      await refusedOverHttp(
+        { logWire: true, maxLoggedBodyChars: 7 },
+        'line1\nline2',
+      ),
+      'line1',
     );
   });
 

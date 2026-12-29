@@ -31,7 +31,12 @@ import {
 import { CSRF_ERROR_MESSAGES } from './csrfConfig.js';
 import * as csrfRetry from './csrfRetry.js';
 import { carryExact, toCallerView } from './exactText.js';
-import { connectionTag, oneLine, tagged } from './exchangeIds.js';
+import {
+  connectionTag,
+  oneLine,
+  oneLineClipped,
+  tagged,
+} from './exchangeIds.js';
 import { asArrived, factWords, failureCopy } from './failureFacts.js';
 import {
   type IAdtSessionContext,
@@ -91,8 +96,9 @@ const OUTRANK_THE_CREDENTIAL = ['x-csrf-token', 'content-type', 'accept'];
 type SessionObservation = 'kept' | 'lost';
 
 /**
- * The first `limit` characters (at most 200) of a refusal's body, for a log
- * line's fields, on one line (`oneLine`); none for a limit of `0`. The body is
+ * The start of a refusal's body, for a log line's fields, on one line: at
+ * most `limit` (and 200) characters of what is logged — escaped first, then
+ * cut, never inside an escape (`oneLineClipped`); none for a limit of `0`. The body is
  * the wire's, from outside the type system: an absent one, or one that will
  * not serialise (circular, a throwing `toJSON`), is no preview — never a throw
  * that would stand in for the refusal and skip what the answer means.
@@ -100,10 +106,10 @@ type SessionObservation = 'kept' | 'lost';
 function dataPreview(data: unknown, limit: number): string | undefined {
   const chars = Math.min(200, limit);
   if (!(chars > 0)) return undefined;
-  if (typeof data === 'string') return oneLine(data.slice(0, chars));
+  if (typeof data === 'string') return oneLineClipped(data, chars);
   try {
     const json = JSON.stringify(data);
-    return json === undefined ? undefined : oneLine(json.slice(0, chars));
+    return json === undefined ? undefined : oneLineClipped(json, chars);
   } catch {
     return undefined;
   }

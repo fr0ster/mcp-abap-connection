@@ -22,9 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   userinfo still reaches only a same-origin hop. Every other hop is refused as
   before.
 - **A redirect that changes the request's `sap-client` is not followed.** A hop
-  whose `sap-client` query parameter (any case, `sap-client[]` too) differs
-  from the request's — another value, one added where the request had none, or
-  one removed — is refused before anything is sent to it ("The system answered
+  whose `sap-client` query parameter (any case, `sap-client[]` too, the name
+  read decoded) differs from the request's (its query and `params`) — another
+  value, a second occurrence even of the same value, one added where the
+  request had none, or one removed — is refused before anything is sent to it ("The system answered
   with a redirect that changes the sap-client of the request; the redirect was
   not followed."). A hop that keeps it, or names none when the request named
   none, is followed as before.
@@ -57,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   method and URL are escaped too. The preview of a refusal's body in the
   fields of `Request failed` (`data`) is escaped the same way and follows the
   wire's body limit: over RFC none without `logWire`, at most
-  `maxLoggedBodyChars` (and 200). Optional `loggedBodyChars()` on
+  `maxLoggedBodyChars` (and 200) characters of what is logged — escaped
+  first, then cut, never inside an escape. Optional `loggedBodyChars()` on
   `IAdtTransport` says a wire's limit. Nothing sent to SAP changes. A log
   matcher on the old
   prefixes must allow the bracket. See
@@ -69,7 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `IWireBodyLogOptions`) and answer `loggedBodyChars()`. The preview of a
   refusal's body in `Request failed` (`data`) is then none without `logWire`
   or with a limit of `0`, else at most `maxLoggedBodyChars` (default 2000) and
-  200, on one line, escaped. **A wire built without them no longer previews a
+  200 characters of what is logged, on one line: escaped first, then cut,
+  never inside an escape. **A wire built without them no longer previews a
   refusal's body**: pass `logWire: true` for the 200 characters as before. The
   HTTP wires still write no body lines of their own.
 

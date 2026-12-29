@@ -356,7 +356,9 @@ request fails before anything is sent there, so configure the address the
 system answers at — the application server's, not the message server's.
 
 A redirect whose `sap-client` query parameter (in any case, its list form
-`sap-client[]` too) differs from the request's — another value, one set where
+`sap-client[]` too, a name read decoded, so `sap%2Dclient` counts) differs from
+the request's — its query and its `params` — in its values, their order or
+their count — another value, a second occurrence even of the same value, one set where
 the request had none, or one removed — is not followed either, and nothing is
 sent to it: another client is another logon. A hop that keeps the request's
 `sap-client`, or names none when the request named none, is followed as above.
@@ -1173,8 +1175,10 @@ escaped preview.
 
 **Bodies.** The RFC wire's `BODY` and `RESPONSE BODY` lines need `logWire` and
 are cut at `maxLoggedBodyChars`. The preview of a refusal's body in the fields
-of `Request failed` (`data`, at most 200 characters, escaped as above) follows
-the wire's limit: over RFC none without `logWire`, and at most
+of `Request failed` (`data`, escaped as above) follows the wire's limit, which
+bounds the characters logged — the body is escaped first and then cut, never
+inside an escape, so the preview holds at most the limit and at most 200
+characters: over RFC none without `logWire`, and at most
 `maxLoggedBodyChars`, and over HTTP the same: the HTTP wires take `logWire` and
 `maxLoggedBodyChars` in their options object (`createConnection`:
 `http: { logWire, maxLoggedBodyChars }`), and preview none without `logWire` or

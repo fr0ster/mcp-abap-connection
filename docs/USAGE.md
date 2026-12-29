@@ -170,7 +170,8 @@ refused at construction with a `TypeError`. Each wire takes its own config
 shape: the HTTP wires a `SapHttpConfig` (its `url`), RFC a `SapRfcConfig` (its
 stated address, `client` and `language`, no URL). `client` and `baseUrl` (the
 config's `url`) reach the HTTP wires from `config`. `agentOptions`,
-`httpClient` (HTTP), `rfc`, `wireLogger`, `logger` and `sessionId` are passed through exactly as
+`httpClient` and `http` (HTTP: `{ logWire?, maxLoggedBodyChars? }`, the
+refusal preview — see "`HttpTransport` / `RfcTransport`"), `rfc`, `wireLogger`, `logger` and `sessionId` are passed through exactly as
 you give them; whatever you leave out takes the constructors' own defaults.
 
 **A new instance on every call.** One instance is one SAP session. After its
@@ -1122,7 +1123,11 @@ What a request travels over, and everything true of that wire: addressing,
 establishing, and whatever session state it keeps.
 
 ```text
-new HttpTransport(agentOptions?, logger?, { client?, baseUrl, httpClient? })
+new HttpTransport(
+  agentOptions?,
+  logger?,
+  { client?, baseUrl, httpClient?, logWire?, maxLoggedBodyChars? },
+)
 new RfcTransport(
   connect: RfcConversationFactory, // (logon) => IRfcConversation, and its logon `language`
   logger?,
@@ -1140,7 +1145,11 @@ logoff — go to its origin; the cloud logoff goes to the link the system
 publishes. The connection hands the wire no address. An absolute URL is sent
 only when it is on that origin (scheme, host and port), and a redirect is
 followed only to the same host name or a subdomain of it, with the port setting
-unchanged and never from `https` to `http`; anything else is refused (25.2.3): see
+unchanged and never from `https` to `http`, each hop checked against the one
+before it; anything else is refused (25.2.3). A hop whose `sap-client` query
+values differ from the request's (its query and `params`) — another value, a
+second occurrence even of the same value, one added or one removed — is refused
+too, before anything is sent to it (25.2.4): see
 [Where a request goes](../README.md#where-a-request-goes). `httpClient`, optional
 (20.0.0), is how the wire reaches the network — an `HttpClientFactory`:
 `create(agents)` returns the axios instance every request goes through, built
@@ -1272,9 +1281,18 @@ It is a flag and not something inferred from the logger, because `ILogger` has
 no level predicate — `logger?.debug()` cannot tell an enabled debug channel
 from one that discards. Without the flag, every caller who passes a logger at
 all would pay to build a copy of every body on the wire and throw it away.
-`HttpTransport` logs no bodies at any setting, so "turn debug on" means
+`HttpTransport` writes no body lines at any setting, so "turn debug on" means
 different things on the two wires; this is the only one that can be asked for
 the payload.
+
+**The refusal preview is opt-in on both wires** (25.2.4). The fields of the
+connection's `Request failed` line carry a preview of a refusal's body
+(`data`) only when the wire says it may: `logWire` on, in the options object of
+`RfcTransport` and of the HTTP wires alike (`createConnection`: `rfc` /
+`http`). Then it holds at most `maxLoggedBodyChars` and at most 200 characters
+of what is logged, on one line — escaped first, then cut, never inside an
+escape; a limit of `0` gives none. A wire of your own says its limit with the
+optional `loggedBodyChars()`; one without it keeps 200.
 
 **Every line of one exchange carries its ids** (25.2.4): `RFC[<connection-id>/<request-id>]`
 on the wire's lines (`→`, `HEADERS`, `BODY`, `←`, `RESPONSE BODY`, `call failed`)

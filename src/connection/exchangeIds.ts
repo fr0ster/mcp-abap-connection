@@ -18,6 +18,21 @@ export function oneLine(text: string): string {
 }
 
 /**
+ * The start of `text` on one line (`oneLine`), at most `max` characters of
+ * what is written: escaped first, then cut, and never inside an escape — a
+ * character whose escape does not fit is left out whole.
+ */
+export function oneLineClipped(text: string, max: number): string {
+  let out = '';
+  for (const char of text) {
+    const piece = oneLine(char);
+    if (out.length + piece.length > max) break;
+    out += piece;
+  }
+  return out;
+}
+
+/**
  * A JSON text on one log line and still JSON: `JSON.stringify` leaves DEL,
  * C1 and U+2028/U+2029 as they are, and each is written `\uNNNN` here — the
  * same value, read back by any JSON parser.
